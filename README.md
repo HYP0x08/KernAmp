@@ -14,6 +14,10 @@ algorithms running on an emulated chip.
 > firmware dump extracted from a Kemper Profiler that you legally own, and your own rig/preset
 > files (`.kipr` / `.krig`).
 
+## Demo
+
+[![Zamphenom demo video](https://img.youtube.com/vi/U6ODvI2y8Zg/0.jpg)](https://www.youtube.com/watch?v=U6ODvI2y8Zg)
+
 ## Why This Exists
 
 I own a Kemper Profiler MK1 that I've had for a few years. With relatively little use, it
