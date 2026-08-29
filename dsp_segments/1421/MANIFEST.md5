@@ -1,0 +1,29 @@
+# DSP segment manifest -- firmware 14.2.1
+#
+# This is a verification list, not a download: Zamphenom does not ship these files or a tool
+# to generate them from a Kemper firmware update file. It exists so that, however you obtain
+# a set of DSP56720 P/X/Y memory segments for firmware 14.2.1, you can confirm you have the
+# exact, complete set the engine expects before trying to run it.
+#
+# Format matches `md5sum -c`: `<md5>  <filename>`. Place all 18 files in this directory (or
+# point the engine at wherever you put them) and run:
+#     md5sum -c MANIFEST.md5
+#
+4072bd66a47fe62459ed82b4c49e449e  seg00_P_000100_196w.p24
+b7a51cf82fb74c69e5e0cfb58a2e6d8b  seg01_Y_030000_130w.p24
+abb90d0d696038a1d5eb2870c6b3507b  seg02_Y_030082_130w.p24
+d41d8cd98f00b204e9800998ecf8427e  seg03_X_030104_0w.p24
+3b73ee93367a3a7f01d6dfaccbbd56b2  seg04_P_000000_18646w.p24
+77d0abbc171dd927cd67d415312de492  seg05_X_000050_44w.p24
+b70afa16f4f7b15273a306435facb810  seg06_Y_000050_44w.p24
+9ea67c8b88a124a419bc007ff6ef82a7  seg07_X_000200_330w.p24
+7df42e8d62db39b0af5ca0bc28d92228  seg08_Y_000200_330w.p24
+511ca4d172ef7d9485fdc8f213926572  seg09_X_030105_57w.p24
+5f0794a03d70b2f6c98a1ba8870fbd81  seg10_X_0000a8_99w.p24
+f0834913e5f7cdf38cd5ba424676a1c1  seg11_Y_0000a8_99w.p24
+859e44d836438a29d6bb11ef638a0ca3  seg12_X_030177_2600w.p24
+5669a6db509886a23ee50de7980ec32f  seg13_Y_000016_58w.p24
+b9a290d8af1f2035b5085069f7645349  seg14_X_000016_58w.p24
+fa391c2d635b2856c08e16437ade94d5  seg15_X_000400_6328w.p24
+2b145b66b5dee5662c973290af25d1a2  seg16_Y_000400_14112w.p24
+c194d134e7dde2edb21bb07b9008865c  seg17_X_040000_132516w.p24

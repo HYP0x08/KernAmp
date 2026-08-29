@@ -1,0 +1,45 @@
+# Build artifacts
+build/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exe
+__pycache__/
+*.pyc
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Firmware — NEVER commit these (copyrighted, not redistributable)
+*.bin
+firmware/
+segments/
+*.p24
+!dsp_segments/**/MANIFEST.md5
+
+# Rig files — user-supplied, not redistributable
+*.kipr
+*.krig
+*.krig2
+rigs/
+
+# Audio captures and test output
+*.wav
+*.raw
+*.stream
+audio/
+
+# Temporary / debug
+/tmp/
+*.log
+*.dump
