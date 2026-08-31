@@ -365,6 +365,5 @@ assume the maintainer hasn't thought about it.
 If you find Zamphenom useful or want to support its development:
 
 - [Buy Me a Coffee](https://buymeacoffee.com/andrezaiats)
-- [Patreon](https://patreon.com/AndreZaiats)
 
 Star the repo, share it with fellow Kemper owners, and report bugs — every bit helps.
