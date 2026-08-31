@@ -332,6 +332,21 @@ dependency on the [dsp56300](https://github.com/dsp56300/dsp56300) emulator engi
   not by copying Kemper's code. None of these tools embed any Kemper firmware, code, rig data, or
   proprietary constants — they operate on a copy you supply and provide.
 
+### Is this piracy?
+
+Kemper still actively sells the Profiler, which makes this a fair question. Zamphenom needs your
+own DSP firmware segments and your own rig files to do anything at all — without them it's just
+code that boots into an unconfigured state. The repo does not include, and deliberately does not
+document how to derive, the actual 18 DSP program segments a real Profiler runs at boot; that gap
+is open and unsolved by design, not by accident (see [CONTRIBUTING.md](CONTRIBUTING.md)'s "Known
+gap" and "On piracy concerns" sections for the full reasoning, including a dedicated legal-risk
+review of that specific question).
+
+This project exists because my own Profiler's hardware is failing and I wanted to keep using the
+rigs and tones I've built over years — see "Why This Exists" above — not to give anyone a free
+substitute for buying one. If you think a change ever crosses that line, open an issue rather than
+assume the maintainer hasn't thought about it.
+
 ## Credits & Acknowledgments
 
 - **Andre Zaiats** — reverse engineering, Kemper-specific DSP integration, VST development.

@@ -38,6 +38,25 @@ segments, you can verify it's the right one. If you make progress here and want 
 back, open an issue first — there are real legal-risk tradeoffs involved (see the README's Legal
 section) that need to be thought through before anything in this area gets merged.
 
+## On piracy concerns
+
+Kemper actively sells the Profiler today, and it's a fair question whether an emulator for a
+currently-shipping product is any different from piracy. Two things keep this project on the
+right side of that line, and I intend to keep it that way:
+
+1. **BYOF/BYOR is load-bearing, not decorative.** The repo ships no Kemper firmware, code, or rig
+   data. Without your own legally-obtained firmware dump and your own rig files, Zamphenom does
+   nothing at all.
+2. **The one gap that would actually change that — deriving the 18 DSP program segments from a
+   firmware file — is deliberately left unsolved and undocumented here** (see "Known gap" above).
+   This isn't "we haven't gotten around to it yet": it was evaluated concretely, including a
+   dedicated legal-risk review, and kept out on purpose. Any PR toward closing it gets the same
+   discussion before anything is considered, not after.
+
+This project exists to keep using my own aging, failing hardware — not to hand anyone a free
+substitute for buying a Profiler. If that distinction ever stops holding up in practice, I'd
+rather hear about it directly (open an issue) than have it argued out in a comment thread.
+
 ## Pull requests
 
 - Fork, branch, PR against `main`. Small, focused PRs are much easier to review than large ones.
