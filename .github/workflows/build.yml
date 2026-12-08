@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Fetch iPlug2 and the VST3 SDK
-        run: ./vst/bootstrap.sh
+        run: bash vst/bootstrap.sh
 
       # 10.15: std::filesystem. The arm64 slice starts at macOS 11 regardless.
       - name: Configure
