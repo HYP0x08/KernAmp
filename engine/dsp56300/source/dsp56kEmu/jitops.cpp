@@ -301,24 +301,8 @@ namespace dsp56k
 			return;
 		}
 
-		const auto* oiMove = m_opcodes.findParallelMoveOpcodeInfo(_op);
-		if(!oiMove)
-		{
-			m_opcodes.findParallelMoveOpcodeInfo(_op);		// retry here to help debugging
-			assert(0 && "illegal instruction");
-		}
-
-		const OpcodeInfo* oiAlu = nullptr;
-
-		if(_op & 0xff)
-		{
-			oiAlu = m_opcodes.findParallelAluOpcodeInfo(_op);
-			if(!oiAlu)
-			{
-				m_opcodes.findParallelAluOpcodeInfo(_op);	// retry here to help debugging
-				assert(0 && "invalid instruction");						
-			}
-		}
+		const OpcodeInfo* oiAlu;
+		const auto* oiMove = m_opcodes.findParallelOpcodeInfo(_op, oiAlu);
 
 		switch (oiMove->m_instruction)
 		{
@@ -384,12 +368,16 @@ namespace dsp56k
 
 		getRegisters(m_writtenRegs, m_readRegs, _instMove, _op);
 
+		// the MOVE's own footprint, before the ALU's is merged in: it decides which
+		// accumulators actually need the write latch (see JitDspRegPool::aluNeedsWriteReg)
+		const auto moveRegs = m_writtenRegs | m_readRegs;
+
 		RegisterMask written, read;
 		getRegisters(written, read, _instAlu, _op);
 		add(m_writtenRegs, written);
 		add(m_readRegs, read);
 
-		m_block.dspRegPool().setIsParallelOp(true);
+		m_block.dspRegPool().setIsParallelOp(true, moveRegs);
 
 		emitOpProlog();
 	
@@ -428,30 +416,65 @@ namespace dsp56k
 		// triaged from a log without a debugger attached.
 		fprintf(stderr, "*** JIT errNotImplemented: opcode=$%06X\n", op);
 		fflush(stderr);
+
+		// The block advances by m_opSize, which stays 1 unless the implementation fetches the
+		// extension word. For an unimplemented two word instruction that leaves the immediate to be
+		// compiled as the next instruction, so skip the real length instead.
+		m_opSize = m_opcodes.getOpcodeLength(op);
 		assert(0 && "instruction not implemented");
+	}
+
+	/*	Open a loop. Shared by DO and DO FOREVER, which differ in exactly two ways: FOREVER does not
+		load the loop counter, because it never counts, and it raises SR_FV alongside SR_LF so that
+		the loop end knows never to terminate on the counter. A null _lc means forever.
+	*/
+	void JitOps::do_start(const DspValue* _lc, const TWord _addr)
+	{
+		{
+			DspValue la(m_block), lc(m_block);
+			m_dspRegs.getLA(la);
+			m_dspRegs.getLC(lc);
+			setSSHSSL(la, lc);
+		}
+
+		m_asm.mov(m_dspRegs.getLA(JitDspRegs::Write), asmjit::Imm(_addr));
+
+		if(_lc)
+		{
+			if(_lc->isImmediate())
+				m_asm.mov(r32(m_dspRegs.getLC(JitDspRegs::Write)), asmjit::Imm(_lc->imm24()));
+			else
+				m_asm.mov(r32(m_dspRegs.getLC(JitDspRegs::Write)), _lc->get());
+		}
+
+		pushPCSR();
+
+		/*	SR_FV describes the loop that is starting, not the one it is nested in. A counted DO
+			inside a DO FOREVER has to clear it, or the loop end would never terminate the inner
+			loop either. A forever loop is about to set it regardless, so it has nothing to clear.
+			Either way the outer loop gets its flag back from the stack in do_end.
+		*/
+		if(_lc)
+		{
+			m_asm.and_(m_dspRegs.getSR(JitDspRegs::ReadWrite), asmjit::Imm(~SR_FV));
+			m_asm.or_(m_dspRegs.getSR(JitDspRegs::ReadWrite), asmjit::Imm(SR_LF));
+		}
+		else
+		{
+			m_asm.or_(m_dspRegs.getSR(JitDspRegs::ReadWrite), asmjit::Imm(SR_LF | SR_FV));
+		}
+	}
+
+	void JitOps::do_execForever(const TWord _addr)
+	{
+		do_start(nullptr, _addr);
 	}
 
 	void JitOps::do_exec(const DspValue& _lc, TWord _addr)
 	{
 		auto startLoop = [&]()
 		{
-			{
-				DspValue la(m_block), lc(m_block);
-				m_dspRegs.getLA(la);
-				m_dspRegs.getLC(lc);
-				setSSHSSL(la, lc);
-			}
-
-			m_asm.mov(m_dspRegs.getLA(JitDspRegs::Write), asmjit::Imm(_addr));
-
-			if(_lc.isImmediate())
-				m_asm.mov(r32(m_dspRegs.getLC(JitDspRegs::Write)), asmjit::Imm(_lc.imm24()));
-			else
-				m_asm.mov(r32(m_dspRegs.getLC(JitDspRegs::Write)), _lc.get());
-
-			pushPCSR();
-
-			m_asm.or_(m_dspRegs.getSR(JitDspRegs::ReadWrite), asmjit::Imm(SR_LF));
+			do_start(&_lc, _addr);
 		};
 
 		if(_lc.isImmediate())
@@ -479,13 +502,94 @@ namespace dsp56k
 		const RegGP r(m_block);
 		do_end(r);
 	}
+
+	/*	A DO loop whose last instruction is a call. Hardware retires the loop at instruction
+		FETCH, so by the time the call pushes its return address the next PC is already decided:
+		the loop start while iterations remain, the instruction after the loop on the last one.
+		Emitting that decision BEFORE the branch reproduces the hardware ordering exactly, and
+		avoids having to reach underneath the call's own stack frame afterwards.
+	*/
+	void JitOps::emitLoopEndBeforeBranch(const bool _loopStartIsBlockStart, const bool _loopIsForever, const TWord _blockPc, const TWord _pcAfterBranch)
+	{
+		const auto lastIteration = m_asm.newLabel();
+		const auto done = m_asm.newLabel();
+
+		auto& pool = m_block.dspRegPool();
+
+		// As in jumpIfLoop: nothing may be allocated inside the branches. A spill emitted on one
+		// path only leaves the register pool describing a state the other path never reaches.
+		const RegGP temp(m_block);
+
+		const auto sr = r32(pool.get(PoolReg::DspSR, true, true));
+		const auto la = r32(pool.get(PoolReg::DspLA, true, true));
+		const auto lc = r32(pool.get(PoolReg::DspLC, true, true));
+
+		pool.lock(PoolReg::DspSR);
+		pool.lock(PoolReg::DspLA);
+		pool.lock(PoolReg::DspLC);
+
+		DSPReg pc(m_block, PoolReg::DspPC, true, true);
+
+		m_asm.mov(r32(pc), asmjit::Imm(_pcAfterBranch));	// default: leave the loop
+
+		jumpIfNotLoopEnd(done, sr, la, r32(temp), _pcAfterBranch);
+
+		// a DO FOREVER has no loop counter and cannot retire here - it only ends via ENDDO or BRKcc
+		if(!_loopIsForever)
+		{
+			m_asm.cmp(lc, asmjit::Imm(1));
+			m_asm.jle(lastIteration);
+			m_asm.dec(lc);
+		}
+
+		if(_loopStartIsBlockStart)
+		{
+			m_asm.mov(r32(pc), asmjit::Imm(_blockPc));
+		}
+		else
+		{
+			const auto ss = r64(pc);
+			m_dspRegs.getSS(ss);							// note: not getSSH, that would move SP
+			m_asm.shr(ss, asmjit::Imm(24));
+		}
+		m_asm.jmp(done);
+
+		m_asm.bind(lastIteration);
+		if(!_loopIsForever)
+			do_end(temp);									// pops LA/LC, restores LF
+
+		m_asm.bind(done);
+
+		pool.unlock(PoolReg::DspSR);
+		pool.unlock(PoolReg::DspLA);
+		pool.unlock(PoolReg::DspLC);
+	}
+
+	/*	The DSP ends a loop when it fetches from LA while LF is set. Code outside the loop can run the instruction at LA as
+		well, by jumping into the tail of the loop, and it ends nothing then - not even when it runs inside another loop.
+	*/
+	void JitOps::jumpIfNotLoopEnd(const asmjit::Label& _target, const JitReg32& _sr, const JitReg32& _la, const JitReg32& _temp, const TWord _loopEnd)
+	{
+		m_asm.bitTest(_sr, SRB_LF);
+		m_asm.jz(_target);
+#ifdef HAVE_ARM64
+		m_asm.mov(_temp, asmjit::Imm(_loopEnd - 1));
+		m_asm.cmp(_la, _temp);
+#else
+		m_asm.cmp(_la, asmjit::Imm(_loopEnd - 1));
+#endif
+		m_asm.jnz(_target);
+	}
+
 	void JitOps::do_end(const RegGP& r)
 	{
-		// restore previous loop flag
+		// restore the previous loop flags, both of them - a DO FOREVER raised SR_FV as well
 		{
+			constexpr auto loopFlags = SR_LF | SR_FV;
+
 			m_dspRegs.getSS(r64(r.get()));
-			m_asm.and_(r32(r), asmjit::Imm(SR_LF));
-			m_asm.and_(r32(m_dspRegs.getSR(JitDspRegs::ReadWrite)), asmjit::Imm(~SR_LF));
+			m_asm.and_(r32(r), asmjit::Imm(loopFlags));
+			m_asm.and_(r32(m_dspRegs.getSR(JitDspRegs::ReadWrite)), asmjit::Imm(~loopFlags));
 			m_asm.or_(r32(m_dspRegs.getSR(JitDspRegs::ReadWrite)), r32(r.get()));
 		}
 
@@ -517,10 +621,10 @@ namespace dsp56k
 
 	void JitOps::op_Stop(TWord op)
 	{
-#ifdef HAVE_X86_64
-		m_block.asm_().int3();
-#else
+#ifdef HAVE_ARM64
 		m_block.asm_().brk(asmjit::Imm(m_pcCurrentOp & 0xffff));
+#else
+		m_block.asm_().int3();
 #endif
 	}
 
@@ -548,6 +652,39 @@ namespace dsp56k
 		{
 			op_Debug(op);
 		}, false);
+	}
+
+	void callNativeDebugBreak(DSP* const, const TWord)
+	{
+		nativeDebugBreak();
+	}
+
+	// TRAP, TRAPcc and ILLEGAL raise an interrupt on hardware. No emulated firmware relies on that, so they stop in an
+	// attached debugger instead, with every register stored where it can see them, and otherwise carry on.
+	void JitOps::op_Trap(TWord op)
+	{
+		m_block.dspRegPool().debugStoreAll();
+
+		callDSPFunc(&callNativeDebugBreak, op);
+	}
+
+	void JitOps::op_Trapcc(TWord op)
+	{
+		checkCondition<Trapcc>(op, [&]()
+		{
+			op_Trap(op);
+		}, false);
+	}
+
+	// An undefined opcode decodes as ILLEGAL too, see Opcodes::findNonParallelOpcodeInfo. Firmware has been seen to run
+	// $000040 every sample, harmless on the chip as its illegal instruction vector is empty: only ILLEGAL itself stops
+	// in a debugger, an undefined opcode is logged when its block is compiled
+	void JitOps::op_Illegal(TWord op)
+	{
+		if(match(Opcodes::getOpcodeInfoAt(Illegal), op))
+			op_Trap(op);
+		else
+			LOG("Undefined opcode " << HEX(op) << " at " << HEX(m_pcCurrentOp) << " runs as ILLEGAL");
 	}
 
 	void JitOps::op_Wait(TWord op)
@@ -606,6 +743,14 @@ namespace dsp56k
 		do_exec(lc, m_pcCurrentOp + displacement);
 	}
 
+	void JitOps::op_Dor_aa(TWord op)
+	{
+		DspValue lc(m_block);
+		readMem<Dor_aa>(lc, op);
+		const auto displacement = pcRelativeAddressExt<Dor_aa>();
+		do_exec(lc, m_pcCurrentOp + displacement);
+	}
+
 	void JitOps::op_Dor_xxx(TWord op)
 	{
         const auto loopcount = getFieldValue<Dor_xxx,Field_hhhh, Field_iiiiiiii>(op);
@@ -627,6 +772,17 @@ namespace dsp56k
 		do_exec( lc, m_pcCurrentOp + displacement);
 	}
 
+	void JitOps::op_DoForever(TWord op)
+	{
+		do_execForever(absAddressExt<DoForever>());
+	}
+
+	void JitOps::op_DorForever(TWord op)
+	{
+		const auto displacement = pcRelativeAddressExt<DorForever>();
+		do_execForever(m_pcCurrentOp + displacement);
+	}
+
 	void JitOps::op_Enddo(TWord op)
 	{
 		do_end();
@@ -634,24 +790,23 @@ namespace dsp56k
 
 	void JitOps::op_BRKcc(TWord op)
 	{
-		// BRKcc: conditionally break out of the current hardware DO loop -- mirrors
-		// DSP::op_BRKcc (dsp_ops.inl) exactly: if the condition is true, set PC to LA+1 and
-		// unwind the loop stack via do_end(); otherwise fall through (loop continues
-		// normally). LA+1 is a runtime register value, not a static PC-relative offset, so
-		// this can't use the branchless cmov trick braIfCC uses for ordinary conditional
-		// branches -- do_end() has its own multi-instruction side effects (SR_LF restore, SP
-		// decrement x2, LC/LA reload from the system stack) that must only run when the
-		// condition is true, which needs a real conditional block, not a single cmov.
-		// _updateDirtyCCR=false matches op_Debugcc just above: neither instruction is an ALU
-		// op, so there is no dirty CCR state to flush here.
+		// Exit the current DO loop early:
+		//   LA + 1 -> PC; SSL(LF,FV) -> SR; SP-1 -> SP; SSH -> LA; SSL -> LC; SP-1 -> SP
 		checkCondition<BRKcc>(op, [&]()
 		{
-			DspValue la(m_block, PoolReg::DspLA, true, false);
-			const DSPReg pc(m_block, PoolReg::DspPC, true, true);
-			m_asm.mov(r32(pc), r32(la));
-			m_asm.add(r32(pc), asmjit::Imm(1));
+			// LA has to be read here, before do_end() restores it from the stack
+			{
+				DspValue la(m_block);
+				m_dspRegs.getLA(la);
+
+				DspValue pc(m_block, PoolReg::DspPC, false, true);
+				m_asm.mov(r32(pc), r32(la));
+				m_asm.add(r32(pc), asmjit::Imm(1));
+			}
+
+			// do_end() restores LF and FV together here, which is what BRKcc wants
 			do_end();
-		}, false);
+		}, true);
 	}
 
 	template<bool BackupCCR> void JitOps::op_Ifcc(const TWord op)
@@ -817,12 +972,15 @@ namespace dsp56k
 				m_asm.jnz(skip);
 			}
 
+			// the interrupt control cycle clears the loop flags too, FV as well as LF. On arm64 the
+			// masks stay split one bit at a time, the same reason the others already are
 #ifdef HAVE_ARM64
 			m_asm.and_(sr, asmjit::Imm(~(SR_S1 | SR_S0)));
 			m_asm.and_(sr, asmjit::Imm(~(SR_SA)));
 			m_asm.and_(sr, asmjit::Imm(~(SR_LF)));
+			m_asm.and_(sr, asmjit::Imm(~(SR_FV)));
 #else
-			m_asm.and_(sr, asmjit::Imm(~(SR_S1 | SR_S0 | SR_SA | SR_LF)));
+			m_asm.and_(sr, asmjit::Imm(~(SR_S1 | SR_S0 | SR_SA | SR_LF | SR_FV)));
 #endif
 			setDspProcessingMode(DSP::LongInterrupt);
 		}
@@ -855,6 +1013,91 @@ namespace dsp56k
 	void callDSPReset(DSP* const _dsp, const TWord op)
 	{
 		_dsp->op_Reset(op);
+	}
+
+	// one run of the instruction at _pc inside a REP loop (rep_exec, repLoopLC): LC counts down before it, then LC is compared
+	// with compareValue (or tested for zero) for the jump that follows
+	void JitOps::repLoopCycle(const TWord pc, const bool _compare, const TWord compareValue)
+	{
+		const auto oldPushedRegCount = m_block.stack().pushedRegCount();
+
+		const auto prevLoaded = m_block.dspRegPool().getLoadedRegs();
+		const auto prevSpilled = m_block.dspRegPool().getSpilledRegs();
+
+		m_asm.dec(m_dspRegs.getLC(JitDspRegs::ReadWrite));
+		emit(pc);
+
+		if(_compare)
+		{
+			if(compareValue)
+				m_asm.cmp(r32(m_dspRegs.getLC(JitDspRegs::Read)), asmjit::Imm(compareValue));
+			else
+				m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
+		}
+
+		const auto newPushedRegCount = m_block.stack().pushedRegCount();
+
+		if(m_repMode != RepFirst)
+			assert(newPushedRegCount == oldPushedRegCount);
+
+		if(m_repMode == RepLoop)
+		{
+			// this is not currently happening, but might be for other code in the future. Check it once it appears.
+			// A valid safe bet /workaround is to release the whole pool after each loop iteration, but costs a lot of performance obviously
+			const auto written = m_block.dspRegPool().getWrittenRegs();
+
+			const auto nowLoaded = m_block.dspRegPool().getLoadedRegs();
+			const auto nowSpilled = m_block.dspRegPool().getSpilledRegs();
+
+			const auto prevNotLoaded = ~prevLoaded;
+			const auto prevNotSpilled = ~prevSpilled;
+
+			const auto loadedDuringCycle = prevNotLoaded & nowLoaded;
+			const auto spilledDuringCycle = prevNotSpilled & nowSpilled;
+
+			const auto loadedAndWritten = loadedDuringCycle & written;
+			const auto spilledAndWritten = spilledDuringCycle & written;
+
+			assert(loadedAndWritten == DspRegFlags::None);
+			assert(spilledAndWritten == DspRegFlags::None);
+
+			m_block.dspRegPool().releaseByFlags(loadedAndWritten);
+			m_block.dspRegPool().releaseByFlags(spilledAndWritten);
+		}
+	}
+
+	// Runs the instruction at _pc LC times (none if LC is 0, then it jumps to _end) with the DSP registers kept in host
+	// registers: the first two runs fill the register cache, the loop in between must not change it. The caller binds
+	// _end after this and then leaves rep mode, see rep_exec
+	void JitOps::repLoopLC(const TWord pc, const asmjit::Label& end)
+	{
+		const auto start = m_asm.newLabel();
+		const auto last = m_asm.newLabel();
+
+		m_block.dspRegPool().releaseAll();
+		m_block.dspRegPool().setRepMode(true);
+
+		m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
+		m_asm.jz(end);
+
+		// execute it two times without being part of the loop to fill register cache
+		m_repMode = RepFirst;
+		repLoopCycle(pc, true, 1);
+		m_asm.jz(last);
+		m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
+		m_asm.jz(end);
+
+		m_repMode = RepLoop;
+		repLoopCycle(pc, true, 1);
+		m_asm.jz(last);
+
+		m_asm.bind(start);
+		repLoopCycle(pc, true, 1);
+		m_asm.jnz(start);
+
+		m_repMode = RepLast;
+		m_asm.bind(last);
+		repLoopCycle(pc, false);
 	}
 
 	void JitOps::rep_exec(const TWord _lc)
@@ -933,55 +1176,6 @@ namespace dsp56k
 			m_block.increaseCycleCount(r32(temp));
 		}
 
-		const auto loopCycle = [&](bool _compare = true, TWord compareValue = 0)
-		{
-			const auto oldPushedRegCount = m_block.stack().pushedRegCount();
-
-			const auto prevLoaded = m_block.dspRegPool().getLoadedRegs();
-			const auto prevSpilled = m_block.dspRegPool().getSpilledRegs();
-
-			m_asm.dec(m_dspRegs.getLC(JitDspRegs::ReadWrite));
-			emit(pc);
-
-			if(_compare)
-			{
-				if(compareValue)
-					m_asm.cmp(r32(m_dspRegs.getLC(JitDspRegs::Read)), asmjit::Imm(compareValue));
-				else
-					m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
-			}
-
-			const auto newPushedRegCount = m_block.stack().pushedRegCount();
-
-			if(m_repMode != RepFirst)
-				assert(newPushedRegCount == oldPushedRegCount);
-
-			if(m_repMode == RepLoop)
-			{
-				// this is not currently happening, but might be for other code in the future. Check it once it appears.
-				// A valid safe bet /workaround is to release the whole pool after each loop iteration, but costs a lot of performance obviously
-				const auto written = m_block.dspRegPool().getWrittenRegs();
-
-				const auto nowLoaded = m_block.dspRegPool().getLoadedRegs();
-				const auto nowSpilled = m_block.dspRegPool().getSpilledRegs();
-
-				const auto prevNotLoaded = ~prevLoaded;
-				const auto prevNotSpilled = ~prevSpilled;
-
-				const auto loadedDuringCycle = prevNotLoaded & nowLoaded;
-				const auto spilledDuringCycle = prevNotSpilled & nowSpilled;
-
-				const auto loadedAndWritten = loadedDuringCycle & written;
-				const auto spilledAndWritten = spilledDuringCycle & written;
-
-				assert(loadedAndWritten == DspRegFlags::None);
-				assert(spilledAndWritten == DspRegFlags::None);
-
-				m_block.dspRegPool().releaseByFlags(loadedAndWritten);
-				m_block.dspRegPool().releaseByFlags(spilledAndWritten);
-			}
-		};
-
 		const auto start = m_asm.newLabel();
 		const auto end = m_asm.newLabel();
 
@@ -1002,7 +1196,7 @@ namespace dsp56k
 					else
 						m_repMode = RepLoop;
 
-					loopCycle(false);
+					repLoopCycle(pc, false);
 				}
 			}
 			else
@@ -1012,47 +1206,22 @@ namespace dsp56k
 
 				// execute it two times without being part of the loop to fill register cache
 				m_repMode = RepFirst;
-				loopCycle(false);
+				repLoopCycle(pc, false);
 
 				m_repMode = RepLoop;
-				loopCycle(false);
+				repLoopCycle(pc, false);
 
 				m_asm.bind(start);
-				loopCycle(true, 1);
+				repLoopCycle(pc, true, 1);
 				m_asm.jnz(start);
 
 				m_repMode = RepLast;
-				loopCycle(false);			
+				repLoopCycle(pc, false);			
 			}
 		}
 		else
 		{
-			const auto last = m_asm.newLabel();
-
-			m_block.dspRegPool().releaseAll();
-			m_block.dspRegPool().setRepMode(true);
-
-			m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
-			m_asm.jz(end);
-
-			// execute it two times without being part of the loop to fill register cache
-			m_repMode = RepFirst;
-			loopCycle(true, 1);
-			m_asm.jz(last);
-			m_asm.test_(r32(m_dspRegs.getLC(JitDspRegs::Read)));
-			m_asm.jz(end);
-
-			m_repMode = RepLoop;
-			loopCycle(true, 1);
-			m_asm.jz(last);
-
-			m_asm.bind(start);
-			loopCycle(true, 1);
-			m_asm.jnz(start);
-
-			m_repMode = RepLast;
-			m_asm.bind(last);
-			loopCycle(false);
+			repLoopLC(pc, end);
 		}
 
 		m_asm.bind(end);
@@ -1064,15 +1233,123 @@ namespace dsp56k
 		// restore previous LC
 		m_asm.movd(r32(m_dspRegs.getLC(JitDspRegs::Write)), lcBackup);
 
-		// op size is the sum of the rep plus the child op
-		assert(m_opSize == 1 && "repeated instruction needs to be a single word instruction");
+		// op size is the sum of the rep plus the child op. The manual only allows a single-word child, but sim56300
+		// repeats a two-word one with its one extension word and continues behind both words, which this does too.
 		m_opSize += opSize;
+	}
+
+	/*	The instruction of a block that is a whole DO loop body, see JitConfig::doLoopBodyInRegisters.
+		The plain block runs the instruction once and then its loop end code: if the instruction ends the running loop
+		(LF set, LA = its address) and LC > 1, LC is decremented and the block jumps back to its own start, where the DSP
+		registers are loaded again; if LC <= 1 the loop ends (do_end). Here the same iterations run in one go: LC times if
+		the instruction ends the running loop and LC > 1, once otherwise, the way REP runs its instruction, followed by the
+		same do_end if it ends the loop. Meanwhile LC is the REP counter. It gets its old value back afterwards, do_end
+		takes LA and LC from the stack anyway. The instruction cannot touch SR, LA, LC or the stack (JitBlock checks), so
+		the loop end test gives the same answer before and after the iterations.
+		Counts: the block adds one run of the instruction, the remaining LC-1 are added here, as the plain block adds one
+		run per iteration. Nothing in between looks at them: the instruction does not access peripherals.
+		CCR: computed from the result of the last run, which is what the plain block does too, it skips the CCR update while
+		the loop goes on (JitBlock checks the same condition for that).
+	*/
+	void JitOps::doLoopBodyInRegisters(const TWord _pc, const TWord _cycles, const TWord _loopEnd)
+	{
+		auto& pool = m_block.dspRegPool();
+
+		const RegXMM lcBackup(m_block);
+
+		{
+			// nothing may be allocated inside the branches, see jumpIfLoop in JitBlock::emit
+			const RegGP temp(m_block);
+			const RegGP temp2(m_block);
+
+			const auto sr = r32(pool.get(PoolReg::DspSR, true, false));
+			const auto la = r32(pool.get(PoolReg::DspLA, true, false));
+			const auto lc = r32(pool.get(PoolReg::DspLC, true, true));
+
+			pool.lock(PoolReg::DspSR);
+			pool.lock(PoolReg::DspLA);
+			pool.lock(PoolReg::DspLC);
+
+			m_asm.movd(lcBackup, lc);
+
+			const auto once = m_asm.newLabel();
+			const auto counted = m_asm.newLabel();
+
+			jumpIfNotLoopEnd(once, sr, la, r32(temp), _loopEnd);
+			m_asm.cmp(lc, asmjit::Imm(1));
+			m_asm.jg(counted);				// the loop end code ends the loop on LC <= 1 (jle)
+			m_asm.bind(once);
+			m_asm.mov(lc, asmjit::Imm(1));
+			m_asm.bind(counted);
+
+			// LC-1 more runs than the block counts
+			m_asm.mov(r32(temp), lc);
+			m_asm.dec(r32(temp));
+			m_block.increaseInstructionCount(r32(temp));
+			m_asm.mov(r32(temp2), asmjit::Imm(_cycles));
+#ifdef HAVE_ARM64
+			m_asm.smull(r64(temp), r32(temp), r32(temp2));
+#else
+			m_asm.imul(r32(temp), r32(temp2));
+#endif
+			m_block.increaseCycleCount(r32(temp));
+
+			pool.unlock(PoolReg::DspSR);
+			pool.unlock(PoolReg::DspLA);
+			pool.unlock(PoolReg::DspLC);
+		}
+
+		const auto end = m_asm.newLabel();
+		repLoopLC(_pc, end);
+		m_asm.bind(end);
+
+		pool.setRepMode(false);
+		m_repMode = RepNone;
+		m_repTemps.clear();
+
+		m_asm.movd(r32(m_dspRegs.getLC(JitDspRegs::Write)), lcBackup);
+
+		// the loop end code of the plain block, without the jump back
+		{
+			const RegGP temp(m_block);
+
+			const auto sr = r32(pool.get(PoolReg::DspSR, true, true));
+			const auto la = r32(pool.get(PoolReg::DspLA, true, true));
+			pool.get(PoolReg::DspLC, true, true);
+
+			pool.lock(PoolReg::DspSR);
+			pool.lock(PoolReg::DspLA);
+			pool.lock(PoolReg::DspLC);
+
+			const auto skip = m_asm.newLabel();
+			jumpIfNotLoopEnd(skip, sr, la, r32(temp), _loopEnd);
+			do_end(temp);
+			m_asm.bind(skip);
+
+			pool.unlock(PoolReg::DspSR);
+			pool.unlock(PoolReg::DspLA);
+			pool.unlock(PoolReg::DspLC);
+		}
 	}
 
 	void JitOps::op_Rep_xxx(TWord op)
 	{
 		const auto loopcount = getFieldValue<Rep_xxx,Field_hhhh, Field_iiiiiiii>(op);
 		rep_exec(loopcount);
+	}
+
+	void JitOps::op_Rep_ea(TWord op)
+	{
+		DspValue lc(m_block);
+		readMem<Rep_ea>(lc, op);
+		rep_exec(lc);
+	}
+
+	void JitOps::op_Rep_aa(TWord op)
+	{
+		DspValue lc(m_block);
+		readMem<Rep_aa>(lc, op);
+		rep_exec(lc);
 	}
 
 	void JitOps::op_Rep_S(TWord op)
@@ -1091,6 +1368,17 @@ namespace dsp56k
 	bool JitOps::isPeriphAddress(const TWord _addr) const
 	{
 		return _addr >= getPeriphStartAddr();
+	}
+
+	bool JitOps::isExternalBusAddress(const TWord _addr) const
+	{
+		const auto& config = m_block.getConfig();
+		return _addr >= config.externalBusBegin && _addr < config.externalBusEnd;
+	}
+
+	bool JitOps::isCppHandledAddress(const TWord _addr) const
+	{
+		return isPeriphAddress(_addr) || isExternalBusAddress(_addr);
 	}
 
 	TWord JitOps::getPeriphStartAddr() const

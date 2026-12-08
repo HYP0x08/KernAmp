@@ -160,10 +160,17 @@ def parse_kipr_events(path):
     params = {}   # nrpn -> [values]
     blobs = {}    # bank -> payload_bytes
     for func, p in events:
-        if func == 2:
-            nrpn = p[1] * 128 + p[2]
+        if func in (2, 8):
+            # func 8: the same block with the morph targets appended (a unit's values, then as many morph
+            # values): seen for DLY / REV (7680 / 7808) in rigs with morphing. Only the first half are the
+            # parameters; without this the slot was dropped (no delay / reverb on load, 2026-11-19).
+            # p[0] holds the bits above 14 (ids >= 16384, ARM-side parameters such as the effect-button slots,
+            # ModMatrix 0x5200..; 2026-11-21): none of them is in the DSP payload below, so the stream is unchanged
+            nrpn = p[0] * 16384 + p[1] * 128 + p[2]
             v = p[3:]
             vals = [v[k] * 128 + v[k + 1] for k in range(0, len(v) - 1, 2)]
+            if func == 8 and len(vals) % 2 == 0:
+                vals = vals[:len(vals) // 2]
             params[nrpn] = vals
         elif func == 4:
             bank = p[2]
@@ -184,7 +191,7 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
       5. multi  515
       6. multi  15104 (rig_stomp_global_1)
       7. multi  15116 (rig_stomp_global_2)
-      8-10. blob 0x31, 0x11, 0x21
+      8-10. blob 0x31, 0x11, 0x21 (old-format rigs: 0x10, 0x20)
       11-13. multi 576, 577, 578 (group_mute)
       14. multi 580 (volume_pedal)
       15. multi 1152 (input)
@@ -214,8 +221,12 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
     for nrpn in [15104, 15116]:
         msgs.append(kwire.enc_multi(nrpn, _pad(nrpn, params.get(nrpn, []))))
 
-    # 8-10. blobs (0x31, 0x11, 0x21 -- inside the rig bracket)
-    for bank in [0x31, 0x11, 0x21]:
+    # 8-10. blobs (0x31, 0x11, 0x21 -- inside the rig bracket). Rigs from older OS versions carry their profile as
+    # "old blobs" in banks 0x10 / 0x20 instead (e.g. 1065 bytes, first byte 01): the ARM forwards those to the DSP
+    # too (DSPOutFilter treats 0x10/0x20 specially but sends them), and the DSP converts them at the end of the patch
+    # frame (P:$324D) and reports the v3 blobs back. Until 2026-11-20 they were dropped: such rigs loaded without
+    # their own amp and cabinet (AGENTS.md, "旧格式 profile").
+    for bank in [0x31, 0x11, 0x21, 0x10, 0x20]:
         if bank in blobs:
             msgs.append(kwire.enc_blob(bank, blobs[bank], func=7))
 
@@ -314,14 +325,19 @@ def _build_post_rig_settings(slim=False):
 # 5) Build the complete boot stream
 # ---------------------------------------------------------------------------
 
-def build_stream(kipr_path, profmidi_xml, slim=False):
+# Global/DSPHardwareModel (NRPN 16135), the first message the ARM sends: the DSP derives per-generation
+# behaviour from it. Values per the 14.2.x ARM program's model table: MK1 Head/Rack 2, MK2 Head/Rack 4.
+HW_MODEL = {'MK1': 2, 'MK2': 4}
+
+
+def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     """Build a complete ARM->DSP boot stream from a .kipr file.
 
     slim=True produces a smaller stream with only DSP-essential globals
     (no LED/LCD/DAC/looper/tuner) and Main Volume at 90%.
 
     Stream structure (130 messages in full mode, matching the captured 14.2.1 format):
-      [0]       single 16135=2
+      [0]       single 16135=2 (MK1) / 4 (MK2): Global/DSPHardwareModel
       [1]       single 16003=1          (load-start)
       [2]       single 16097=129        (generation)
       [3]       single 16000=1          (bulk-edit open)
@@ -350,8 +366,8 @@ def build_stream(kipr_path, profmidi_xml, slim=False):
 
     msgs = []
 
-    # [0] init
-    msgs.append(kwire.enc_single(16135, 2))
+    # [0] init: the hardware model
+    msgs.append(kwire.enc_single(16135, HW_MODEL[model]))
 
     # ---- Load 1 (gen 129) ----
     msgs.append(kwire.enc_single(16003, 1))
@@ -410,6 +426,14 @@ def main():
     args = sys.argv[1:]
     slim = '--slim' in args
     args = [a for a in args if a != '--slim']
+    model = 'MK1'
+    if '--model' in args:
+        i = args.index('--model')
+        model = args[i + 1].upper()
+        args = args[:i] + args[i + 2:]
+        if model not in HW_MODEL:
+            print("error: --model is MK1 or MK2", file=sys.stderr)
+            sys.exit(1)
 
     profmidi = _DEFAULT_PROFMIDI
     if '--profmidi' in args:
@@ -418,7 +442,8 @@ def main():
         args = args[:i] + args[i + 2:]
 
     if len(args) < 1:
-        print(f"Usage: {sys.argv[0]} [--slim] [--profmidi <ProfMIDI.xml>] <kipr_path> [<output.stream>]")
+        print(f"Usage: {sys.argv[0]} [--slim] [--model MK1|MK2] [--profmidi <ProfMIDI.xml>] <kipr_path> [<output.stream>]")
+        print(f"  --model MK1|MK2      hardware generation the DSP is told it runs on (default MK1)")
         print(f"  --slim               Omit hardware/UI globals, set Main Volume to 90%")
         print(f"  --profmidi <path>    Path to ProfMIDI.xml (default: {_DEFAULT_PROFMIDI})")
         sys.exit(1)
@@ -432,7 +457,7 @@ def main():
     kipr_path = args[0]
     out_path = args[1] if len(args) > 1 else None
 
-    msgs = build_stream(kipr_path, profmidi, slim=slim)
+    msgs = build_stream(kipr_path, profmidi, slim=slim, model=model)
     stream = b''.join(msgs)
 
     if out_path:

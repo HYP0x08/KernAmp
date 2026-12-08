@@ -1,369 +1,279 @@
-<p align="center">
-  <img src="images/logo.jpg" alt="Zamphenom" width="200">
-</p>
+# KernAmp
 
-# Zamphenom
+**Run a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or a standalone app.**
 
-A real-time DSP emulator that runs **Kemper Profiler** firmware on your computer as a VST plugin.
-Zamphenom emulates the Motorola DSP56720 processor at the instruction level, executing the
-Profiler's own firmware to reproduce its sound — not a model or approximation, but the actual
-algorithms running on an emulated chip.
+KernAmp emulates the Motorola DSP56720 that does the audio processing inside a Kemper Profiler. It is a 24-bit
+fixed-point chip from the DSP56300 family, and KernAmp emulates it instruction by instruction. On that chip it
+runs the Profiler's original DSP program. Nothing is modelled: the amp, cabinet and effects you hear are computed
+by the firmware's own code. Around the emulated DSP, KernAmp takes over the jobs of the Profiler's ARM processor:
+loading rigs, the front panel and MIDI. That makes your rigs playable in a DAW.
 
-> **This is a BYOF (Bring Your Own Firmware) project.** Zamphenom does not include, distribute,
-> or download any Kemper firmware, rig files, or copyrighted material. You must supply your own
-> firmware dump extracted from a Kemper Profiler that you legally own, and your own rig/preset
-> files (`.kipr` / `.krig`).
+> **Bring your own firmware.** This repository contains no Kemper firmware, DSP program, rigs or audio, and the
+> plug-in downloads none. To run it you need the update file for a Profiler OS and the matching DSP segment
+> files (see [What you need](#what-you-need)). KernAmp is not affiliated with or endorsed by Kemper.
 
-## Demo
+KernAmp is a fork of [Zamphenom](https://github.com/andrezaiats/zamphenom) by Andre Zaiats. Zamphenom first
+connected the Profiler's DSP program to the [dsp56300](https://github.com/dsp56300/dsp56300) emulator. KernAmp
+adds the following on top:
+- An engine resync with upstream dsp56300, which fixed the very low and harsh output of earlier builds.
+- An arm64 / macOS port.
+- A full Rack-style front panel built from your own firmware's resources.
+- Most of the Profiler's MIDI implementation, seamless rig changes, Classic Profiling, multi-instance support
+  and resampling.
 
-[![Zamphenom demo video](https://img.youtube.com/vi/U6ODvI2y8Zg/0.jpg)](https://www.youtube.com/watch?v=U6ODvI2y8Zg)
+## Features
 
-## Why This Exists
+- **The original DSP program on an emulated DSP56720.** The interpreter is the correctness reference. A JIT
+  (x86-64 and arm64, built on asmjit) makes it fast enough for real-time use. Fixed-point results stay
+  bit-exact: nothing is built with fast-math.
+- **Front panel.** A vector redraw of the Profiler Rack. The LCD pages, parameter names, value formats, effect
+  types and LED colours come from your own update file, so the screens read like the device. It covers rig
+  browsing (with the device's filter and sort lists), the module and soft knobs, TYPE, COPY / PASTE, LOCK,
+  UNDO / REDO, STORE (writes `.kipr`), STOMPS / STACK / EFFECTS bypass, the tuner, a Rig Manager-style rig list
+  and SYSTEM / QUICK pages.
+- **Rigs and performances.**
+  - Loads `.kipr` / `.krig` files directly.
+  - Importing an update file exports its factory rigs.
+  - PERFORM mode plays performances from the update's factory bank and from your `.kipf` files.
+  - Rig changes go into the running engine without a restart, and the firmware crossfades by itself. Delay and
+    reverb spillover has not been checked separately.
+- **MIDI.**
+  - Program Change, with an optional `MIDI Assignments.txt`.
+  - The Profiler's documented control changes and NRPNs:
+    - module on / off, delay / reverb with or without tails, rotary speed, delay infinity and freeze
+    - tuner, tap tempo, and the DSP's beat scanner when TAP is held
+    - performance and slot navigation
+  - Pedals: wah, pitch and volume, with the SYSTEM pedal links; morph with rise / fall times.
+  - The looper and the effect buttons I–IIII.
+- **In a DAW.**
+  - Host tempo sync.
+  - Per-instance project state.
+  - Several instances, each with its own emulated DSP.
+  - Any host sample rate. The DSP runs at 44.1 kHz like the hardware; other rates go through a polyphase
+    resampler.
+  - Live mode, which cuts the DSP's own latency from 4.4 ms to 2.9 ms.
+  - A scalable window.
+- **Classic Profiling (experimental).** The firmware's own profiling runs through Send (right output) and Return
+  (right input) in PROFILER mode. It has only been tested with simulated amps in a loop, never a real one.
+- **Also experimental:**
+  - A Rig Manager network-device link, off by default. It does not work with the stock Rig Manager desktop app.
+  - `kernamp_usbip`, a software Profiler USB device over USB/IP. Only enumeration works so far.
 
-I own a Kemper Profiler MK1 that I've had for a few years. With relatively little use, it
-started failing — first the front panel buttons stopped responding, then something in the DAC
-stage broke and it stopped sending audio to my monitors entirely. Rather than lose the profiles
-and tones I'd built over the years, I thought: *what if I could emulate the DSP and keep using
-my rigs on my computer?*
+## Status
 
-One month of reverse engineering later, this project exists. It started as a way to preserve my
-own hardware investment, and grew into what might be the first open-source Kemper Profiler
-emulator.
+KernAmp is a working prototype. It is played on macOS, and the Windows build has been run in FL Studio.
 
-## Current Status
+- **Firmware:** tested with Profiler OS **14.2.1** and **14.2.2** (MK1 and MK2 rig streams). Some engine
+  constants are specific to these versions, so other versions are not expected to work.
+- **Sound:** the output levels, input stage and cabinet path were fixed after detailed engine work. There has
+  been no systematic A/B comparison with a real Profiler since then. Comparisons with the same rig, the same DI
+  track and the same output on both sides are the most useful contribution right now.
+- **Tested without a host or pedals:** several features have only been checked by the headless end-to-end
+  tests: saving and reopening projects, real expression pedals and MIDI controllers, and the effect-button modes.
+- **Not supported:** Profiling 2.0 (MK2 native mode) does not run in the emulator.
+- **CPU:** each instance is a full DSP emulation. On an Apple M4, one instance uses about 15% of a core, which is
+  about 7× real time. The DSP Info page shows the live load.
+- **Latency:** the firmware adds 193 samples (4.4 ms) between input and main output, or 2.9 ms in Live mode.
+  At 48 kHz the resampler adds about 2.35 ms more. None of this is reported to the host yet.
+- **Platforms:**
+  - macOS (universal: arm64 + x86-64): VST3 and standalone app.
+  - Windows x64: VST3.
+  - Linux: the engine was first developed there. Current builds and the plug-in have not been tried.
+  - There are no binary releases. You build it yourself.
 
-Zamphenom is an early-stage, actively developed project. What works today:
+## What you need
 
-- **Amp / Stack engine** — the core amplifier modeling chain runs and produces real, listenable
-  guitar tone in real time. Hardware A/B tested against a real Kemper Profiler via S/PDIF reamp:
-  stack-only output matches.
-- **Delay stomp** — functional and producing correct delay/echo effect.
-- **Real-time VST** — runs as a VST3 plugin inside any compatible DAW. Built and tested on
-  Windows so far; Linux/macOS VST builds are untested (the underlying engine itself — see
-  `examples/render.cpp` — is built and tested on Linux).
-- **JIT compilation** — the DSP interpreter can optionally JIT-compile hot code paths via asmjit
-  for significantly faster execution.
+1. **A Profiler update file.** This is the `kaos.bin` from an official Profiler OS update package. KernAmp's
+   import decodes and unpacks it. The plug-in uses it for the panel pages, parameter tables, factory rigs and
+   performances.
 
-### Not yet working
+   | OS | size (bytes) | md5 |
+   |---|---|---|
+   | 14.2.1.67566 | 27273556 | `cf0bb1fb0a0d188e8560ea305b4ebd37` |
+   | 14.2.2.68644 | 27275516 | `337305b3e696b0ec5736510006c63f8d` |
 
-- Most stomp/effect types (Reverb, Modulation, EQ, Compressor, etc.) — the firmware loads and
-  runs them, but many produce audible artifacts or have not been validated yet.
-- Cabinet simulation — partially functional, under investigation.
-- Some audio fidelity differences vs. real hardware remain (subtle, not show-stopping for the
-  amp path).
-- The VST is an early prototype: only one plugin instance can drive the engine at a time
-  (a process-global-state limitation, not per-instance), and non-44.1kHz DAW sessions fall back
-  to a simple linear resampler.
-- **Known performance issue on Windows:** `examples/render.cpp` (the reference example) meets
-  realtime comfortably on Linux, but on at least some Windows machines the identical engine code
-  runs several times slower for reasons still under investigation (ruled out so far: build
-  configuration, compiler optimization flags, CPU throttling, and several Windows-specific
-  security-mitigation hypotheses) — the VST may be effectively unusable for live playing on
-  Windows until this is root-caused. Build and run `examples/render.cpp` on your own machine
-  first (see "Try It" below) to check your own realtime ratio before relying on the VST for
-  real-time use.
+2. **The 18 DSP segment files** for that OS (`segNN_<P|X|Y>_<address>_<N>w.p24`, 3 bytes per word, big-endian).
+   They hold the DSP program and data that a Profiler loads into its DSP at boot. **KernAmp does not include
+   them and has no way to produce them.** You provide them yourself. For 14.2.1,
+   [`dsp_segments/1421/MANIFEST.md5`](dsp_segments/1421/MANIFEST.md5) lists the exact set. Check yours with
+   `md5sum -c` (on macOS, compare against `md5 -r`).
 
-This is a solo reverse-engineering project. Contributions, testing, and bug reports are welcome
-— see [CONTRIBUTING.md](CONTRIBUTING.md) for how to help and what's still an open gap.
+3. **Rigs.** The factory rigs come out of the update file when you import it. Your own `.kipr` / `.krig` files
+   load as well.
 
-## Requirements
+## Getting started
 
-### Bring Your Own Firmware (BYOF)
+1. Build the plug-in (see [Building](#building)). On macOS the build installs `KernAmp.vst3` into
+   `~/Library/Audio/Plug-Ins/VST3/` and `KernAmp.app` into `~/Applications/`.
+2. Open KernAmp in your DAW, or start the standalone app. The status line reads *not configured*.
+3. Click **Import kaos.bin...** and choose your update file. KernAmp unpacks it next to its configuration file
+   and exports the factory rigs:
+   - macOS: `~/Library/Application Support/KernAmp/`
+   - Windows: `%APPDATA%\KernAmp\`
+   - Linux: `~/.config/kernamp/`
+4. Pick the folder that holds your 18 DSP segment files. If no segment folder is set yet, the import asks for
+   one. It skips the question if the imported firmware folder already has a `Segments` folder with the files.
+   You can change the folder later with **Segments...**.
+5. The engine boots, which takes a few seconds, and the status line reads *ready*. Plug the guitar into input 1
+   and play. Choose rigs with the panel's rig browser, **Rig...** or **Rig Manager**.
 
-You need a firmware dump from a Kemper Profiler you own. Zamphenom currently targets **firmware
-14.2.1** only — specifically the official "KEMPER PROFILER OS 14.2.1.67566" update package. The
-`kaos.bin` inside that package (a MK1 Head/Rack + MK2/Stage combined update image) should match:
-
-```
-kaos.bin   size: 27273556 bytes   md5: cf0bb1fb0a0d188e8560ea305b4ebd37
-```
-
-If your `kaos.bin` doesn't match, the tools below (which use fixed, version-specific offsets)
-will not work correctly against it.
-
-The engine loads the DSP56720 program as a set of P/X/Y memory segment files (`.p24` format).
-Getting there from the update file, verified step by step:
-
-```bash
-# 1. Decode the LFSR obfuscation and split into named components
-python3 tools/kaos_unpack.py kaos.bin ./unpacked
-# -> ./unpacked/CPUV2/profiler.bin is the MK1 Head/Rack ARM firmware image (MK2/Stage
-#    firmware is CPUV3/profiler.bin — Zamphenom's DSP-segment tooling targets MK1 CPUV2 only)
-
-# 2. Pull the two DSP core boot-stage loaders out of that image (no code execution)
-python3 tools/extract_dsp_bootstrap.py ./unpacked/CPUV2/profiler.bin ./bootstrap
-# -> ./bootstrap/core0_bootstrap_790w.p24, ./bootstrap/core1_bootstrap_1030w.p24
-```
-
-**That is as far as static extraction from an update file goes.** The two bootstrap loaders above
-are an early boot stage only — they are not part of, and don't get you closer to, the actual DSP
-engine program. The 18 segment files listed in `dsp_segments/1421/MANIFEST.md5` are what the
-engine actually loads to run, and they're assembled by the ARM firmware at runtime rather than
-stored as a plain block in the update file — Zamphenom does not include a way to generate them.
-If you obtain a set of 14.2.1 DSP segments through your own means, verify you have the exact,
-complete set with:
-
-```bash
-md5sum -c dsp_segments/1421/MANIFEST.md5
-```
-
-before pointing the engine at them.
-
-### Bring Your Own Rigs (BYOR)
-
-Rig/preset files (`.kipr` or `.krig`) from your own Kemper Profiler. These are the amp profiles
-and effect configurations the emulator loads and runs.
-
-The engine doesn't load a `.kipr` file directly — it consumes the same raw ARM→DSP message
-stream a real unit sends its DSP when a rig is loaded at boot. `tools/kipr2stream.py` (included,
-along with its `kipr.py`/`kwire.py` helpers — pure standard-library Python, no extra
-dependencies) builds that stream from a `.kipr` file, using the `ProfMIDI.xml` you already have
-from the extraction step above:
-
-```bash
-python3 tools/kipr2stream.py --profmidi ./unpacked/X/ProfMIDI.xml <your_rig.kipr> <output.stream>
-```
-
-You don't need an external rig to try this — the factory default rig ("Crunch") ships inside the
-same 14.2.1 update file you already unpacked, at `./unpacked/F/init.kipr`:
-
-```
-init.kipr   size: 5640 bytes   md5: d4db6ae3362b18ce75a84f8e4f6f6afe
-```
-
-```bash
-python3 tools/kipr2stream.py --profmidi ./unpacked/X/ProfMIDI.xml ./unpacked/F/init.kipr ./crunch.stream
-```
-
-This reproduces, byte-for-byte, the exact 130-message/12326-byte stream a real 14.2.1 unit sends
-its DSP when booting with the factory "Crunch" rig loaded — verified against a real captured
-boot. (`.kipr`/`.stream` files themselves are gitignored and not part of this repository — you
-generate your own from firmware you extracted yourself.)
+Your settings and imported data are kept in that configuration folder and shared by all instances. A
+`Zamphenom` configuration from an older build is read when KernAmp has none of its own.
 
 ## Building
 
-Zamphenom depends on:
+You need CMake 3.15 or newer, a C++17 compiler (Apple clang, GCC 9+, Clang 10+ or MSVC 2019+), git and
+Python 3.
+Never build with `-ffast-math` or similar flags, because the emulation depends on bit-exact fixed-point
+arithmetic.
 
-- **[dsp56300](https://github.com/dsp56300/dsp56300)** — the open-source DSP56300 emulator engine
-  (GPLv3), originally created by The Usual Suspects for synth emulation (Access Virus, Waldorf,
-  Nord Lead, etc.). Zamphenom uses a fork with DSP56720-specific peripheral fixes.
-- **[iPlug2](https://github.com/iPlug2/iPlug2)** — cross-platform audio plugin framework
-  (WDL/BSD license) for the VST wrapper.
-- **[asmjit](https://github.com/asmjit/asmjit)** — JIT assembler for x86-64 (bundled with
-  dsp56300).
-- A C++17 compiler (GCC 9+, Clang 10+, or MSVC 2019+).
-- CMake 3.16+.
+### Engine, examples and unit tests
 
 ```bash
-# Clone with submodules
-git clone --recursive https://github.com/andrezaiats/zamphenom.git
-cd zamphenom
+# core library + C ABI (libkempercore_c, for Python ctypes and other FFI)
+cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release
+cmake --build build/core -j
 
-# Build the DSP engine
-cd engine/dsp56300
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
-make -j$(nproc) dsp56kEmu
+# engine unit tests: no firmware needed, exit code 0 = all passed
+cmake --build build/core --target dsp56kTestRunner -j
+./build/core/dsp56300/source/dsp56kTestRunner/dsp56kTestRunner
 
-# Build the core library
-cd ../../core
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-
-# Build the VST plugin (Windows only, tested; see the note below)
-cd ../../vst
-./bootstrap.sh        # clones iPlug2 + the Steinberg VST3 SDK at pinned versions (git, ~1 min)
-cd Zamphenom
-mkdir -p build && cd build
-cmake .. -G "Visual Studio 18 2026" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_SUPPRESS_REGENERATION=ON
-cmake --build . --config Release --target Zamphenom-vst3 --parallel 32
+# minimal end-to-end example
+cmake -S examples -B build/examples -DCMAKE_BUILD_TYPE=Release
+cmake --build build/examples --target kernamp_render -j
 ```
 
-> **Note:** Do **not** use `-ffast-math` — it breaks the fixed-point bit-exactness the DSP
-> firmware depends on.
+### The plug-in
 
-> **Windows parallel-build note:** `engine/dsp56300/`'s three sub-libraries (`asmjit`, `vtuneSdk`,
-> `dsp56kBase`) each carry their own "CMakeLists.txt changed, regenerate" build rule. Under
-> `--parallel N>1` (`N` — pick roughly your core count), MSBuild can run two or more of those
-> regen rules at once, and they race on the same shared `FetchContent`/external-project state,
-> failing intermittently with `MSB4018`/`MSB8066` linker errors that look unrelated to anything
-> you changed. `-DCMAKE_SUPPRESS_REGENERATION=ON` (in the configure command above) removes the
-> auto-regen rule entirely and fixes this for good — the only cost is that editing a
-> `CMakeLists.txt` afterward requires re-running the `cmake ..` configure line by hand instead of
-> the build picking it up automatically. If you ever configure without this flag, drop to
-> `--parallel 1` for that build only, or you'll likely hit the race.
-
-> **First-build timing:** expect the initial configure + full build to take several minutes
-> (cloning-adjacent dependency fetches, then compiling `dsp56kEmu`/`asmjit`/iPlug2/VST3 SDK from
-> source). Subsequent incremental builds after touching only `Zamphenom.cpp`/`ZamphenomConfig.cpp`
-> are much faster since the engine and SDK objects are already built.
-
-> **Platform note:** the VST has only been built and tested on Windows so far (see "Current
-> Status"). `vst/Zamphenom/CMakeLists.txt` builds the DSP engine from source the same way
-> `engine/dsp56300`/`core` do above, so a Linux/macOS VST3 build may well work — it just hasn't
-> been tried. If you get it building on another platform, a PR updating this section is welcome.
-
-### First run: point it at your own firmware and rig
-
-The VST has no embedded firmware or rig data (same BYOF/BYOR rule as everywhere else in this
-project) — on first load it shows "not configured". Click **Load Firmware...** and pick the
-directory containing your `.p24` DSP segments (see "Bring Your Own Firmware" above), then
-**Load Rig...** and pick a `.stream` file (see "Bring Your Own Rigs" above — the "Crunch"
-factory rig works here too). Both choices are saved to a small config file
-(`%APPDATA%\Zamphenom\config.json` on Windows) so you only do this once; changing either
-re-loads the engine.
-
-`vst/Zamphenom/tests/smoke.cpp` (built as `zamphenom_smoke`) is a headless equivalent for
-sanity-checking the same engine linkage without opening a DAW:
-`zamphenom_smoke <segDir> <rig.stream> <input.wav> <output.wav>`.
-
-## Try It — A Minimal Example
-
-`examples/render.cpp` is a small, self-contained reference tool: it boots the emulator, loads a
-rig, renders a mono guitar WAV through it, and writes one WAV file per ESAI output slot. It is
-NOT the internal development harness this engine was built and validated with (that tool has an
-extensive diagnostic surface with no place in a public example) — it exists to show the
-`KemperCore` API used the way a real frontend (e.g. the VST) would use it, and to give you
-something that runs and produces audible output before you write your own integration.
+`vst/bootstrap.sh` fetches iPlug2 and the Steinberg VST3 SDK at pinned versions into `vst/iPlug2/`, which is
+not part of this repository. It also applies the two small iPlug2 patches in `vst/patches/`.
 
 ```bash
-cd examples
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc) zamphenom_render
-
-# Needs: your own DSP segments (see "Bring Your Own Firmware" above), a rig stream (see
-# "Bring Your Own Rigs" above — the "Crunch" factory rig example works here), and a mono or
-# stereo 16-bit WAV.
-mkdir -p /tmp/out
-./zamphenom_render -jit <segDir> <rig.stream> <input.wav> /tmp/out
-# -> /tmp/out/slot00.wav .. slot07.wav (-int runs the plain interpreter instead — slower, but
-#    this project's own correctness reference)
+./vst/bootstrap.sh
 ```
 
-On the streams this project has characterized so far, slots 2/3/6/7 tend to carry the processed
-(amp + effects) signal and slot 0 the dry input — listen to all of them rather than assuming.
+**macOS:**
 
-Before playing your input, the tool renders a fixed silent warm-up period internally so the
-engine has genuinely settled (not just finished receiving the rig's SysEx bytes) before the real
-signal starts — this matters for correctness, but that lead-in is trimmed from the WAV files
-themselves, so playback starts right at your input, not several seconds of dead air in. Each
-slot WAV is independently peak-normalized (slot levels vary enormously — e.g. a dry passthrough
-next to a quiet processed one — a flat truncation would leave most of them silent), computed
-only over the region actually written, not the trimmed warm-up.
+```bash
+# single architecture, quick
+cmake -S vst/KernAmp -B build/vst -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/vst --target KernAmp-vst3 KernAmp-app
 
-### Reading the timing output
-
-`-jit` mode prints three lines to stderr summarizing how the render went, e.g.:
-
-```
-BOOT_PHASE  frames=10942 wall=0.806s audio=0.248s ratio=0.3080x (JIT-eligible from frame 2)
-AMP_PHASE   frames=401675 wall=5.871s audio=9.108s ratio=1.55x
-TOTAL       frames=412617 wall=6.676s audio=9.356s ratio=1.4014x
+# universal binary (arm64 + x86-64)
+cmake -S vst/KernAmp -B build/vst-universal -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+cmake --build build/vst-universal --config Release --target KernAmp-vst3 KernAmp-app
 ```
 
-`BOOT_PHASE` covers everything up to the moment the rig finishes loading; `AMP_PHASE` covers
-everything after. Each `ratio` is audio-seconds-produced divided by wall-clock-seconds-taken — a
-ratio above 1.0× means that phase runs faster than realtime on your machine, i.e. it wouldn't
-cause a real-time audio callback to underrun. `TOTAL` is the whole render, boot included. The
-numbers above were measured on an **Intel Xeon E5-2690 v4 (2.6 GHz base clock)**, `-jit` mode,
-rendering the factory "Crunch" rig (the `crunch.stream` from "Bring Your Own Rigs" above) through
-the included guitar WAV. Actual numbers vary by CPU, by rig (heavier stomp chains take longer to
-load and process), and by input length — run it on your own machine and rig to see your own ratios
-before judging real-time viability.
+The builds are unsigned. If macOS quarantines a copy you moved from another machine, run
+`xattr -dr com.apple.quarantine KernAmp.vst3`.
 
-`-int` (plain interpreter, no JIT at all) is dramatically slower — well below real-time for the
-whole render — and exists purely as this project's own correctness reference, not something to
-use for actual playback or performance judgment.
+**Windows (Visual Studio):**
 
-## How It Works
+```bash
+cmake -S vst/KernAmp -B vst/KernAmp/build -G "Visual Studio 18 2026" -A x64 \
+  -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_SUPPRESS_REGENERATION=ON
+cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
+```
 
-The Kemper Profiler's audio engine runs on a Motorola/Freescale DSP56720, a member of the
-DSP56300 family — a 24-bit fixed-point digital signal processor. Zamphenom:
+`-DCMAKE_SUPPRESS_REGENERATION=ON` matters for parallel builds. Without it, MSBuild's regeneration rules can
+race and fail with `MSB4018` / `MSB8066`. The native Visual Studio build has not been re-checked since the front
+panel was added. The Windows builds in use so far are cross-compiled (below).
 
-1. Loads the Profiler's actual DSP firmware segments (P/X/Y memory images) into an emulated
-   DSP56720.
-2. Boots the DSP using the same initialization sequence the real hardware performs.
-3. Injects your rig/preset data through the emulated Serial Host Interface (SHI), exactly as the
-   ARM host processor would on real hardware.
-4. Feeds guitar audio into the emulated ESAI (Enhanced Serial Audio Interface) input.
-5. Captures the processed output from the ESAI output — the same signal path that drives the
-   real Profiler's audio output.
+**Windows, cross-compiled from macOS or Linux:** use clang-cl, lld-link and a Microsoft CRT / SDK laid out by
+[`xwin`](https://github.com/Jake-Shadle/xwin). The toolchain file has the instructions:
+[`vst/cmake/WindowsCrossClangCl.cmake`](vst/cmake/WindowsCrossClangCl.cmake).
 
-All signal processing is performed by the original firmware code running on the emulated CPU.
-The emulator provides the hardware environment; the firmware provides the sound.
+### Tests
 
-## Legal
+| test | needs firmware data | what it checks |
+|---|---|---|
+| `dsp56kTestRunner` | no | assembler, interpreter, JIT and JIT optimizer against each other |
+| `resampler_test` | no | host sample-rate conversion: pass band, aliasing, block-size independence, latency |
+| `rm_net_test` | no | Rig Manager network protocol, against recorded traffic |
+| `rack_e2e` | yes | panel, rig loading, MIDI, STORE / UNDO and rig changes through the real engine |
+| `multi_e2e` | yes | two engines in one process give the same output as each one alone |
+| `profile_e2e` | yes | Classic Profiling through a simulated amp loop |
+| `dsp_bench` | yes | real-time performance of one engine |
 
-### Disclaimer
+The plug-in's own tests are built with it. Tests marked "yes" take your segment folder, unpacked firmware and
+a rig as arguments, and each one prints its usage. Any change to the signal path needs more than a passing
+build: compare the output against the interpreter (`-int`), and against a real Profiler where possible.
 
-Zamphenom is **not affiliated with, endorsed by, or sponsored by Kemper Amps GmbH**.
-"Kemper" and "Profiler" are registered trademarks of Kemper Amps GmbH, used here solely for
-descriptive purposes to indicate compatibility — in the same way that a printer driver may
-reference the printer manufacturer's name.
+## Command-line tools
 
-### License
+**`kernamp_render`** boots the engine, loads a rig stream, renders a WAV and writes one WAV per TDM output
+slot. Slots 2 and 3 are the main stereo output; slot 0 is the dry DirectOutput.
 
-Zamphenom is licensed under the **GNU General Public License v3.0** (GPLv3), consistent with its
-dependency on the [dsp56300](https://github.com/dsp56300/dsp56300) emulator engine. See
-[LICENSE](LICENSE) for the full text.
+```bash
+kernamp_render [-jit|-int] <segDir> <rig.stream> <input.wav> <outDir>
+```
 
-### Intellectual Property
+It prints the boot and amp phase speed as a real-time ratio. `-int` runs the plain interpreter, which is slow
+and serves as the correctness reference.
 
-- **No Kemper firmware, rigs, presets, or proprietary code are included in this repository.**
-  The user is solely responsible for obtaining and using firmware from hardware they legally own.
-  This applies to the VST too: it has no embedded/default firmware or rig baked into the binary —
-  see "First run" below for how it gets yours instead.
-- The DSP56720 instruction set architecture is documented in publicly available Freescale/NXP
-  technical manuals (not redistributed here — search these document numbers on nxp.com):
-  `DSP56300FM` (DSP56300 Family Manual, Rev. 5), `DSP56720RM` (Symphony DSP56720/DSP56721
-  Reference Manual, Rev. 1.1), `DSP56720EC` (Symphony DSP56720/DSP56721 data sheet / electrical
-  characteristics, Rev. 5), `DSP56720FS` (Symphony DSP56720/DSP56721 product overview).
-- The reverse engineering that produced this emulator was performed through functional
-  observation of input/output behavior (MIDI parameter mapping, audio signal analysis, SHI
-  protocol tracing) — not by copying or decompiling Kemper's source code.
-- `tools/kaos_decode.py` and `tools/kaos_unpack.py` reverse a stream-cipher obfuscation layer
-  Kemper applies to its own firmware update files, for interoperability purposes (the same class
-  of format reverse engineering long-established container/save-file/ROM tools rely on).
-  `tools/extract_dsp_bootstrap.py` reads two small, fixed boot-stage loader blocks directly out
-  of your own firmware image. `tools/kipr2stream.py` (with `kipr.py`/`kwire.py`) reimplements the
-  firmware's own rig-loading message protocol, reverse engineered by observing ARM→DSP traffic —
-  not by copying Kemper's code. None of these tools embed any Kemper firmware, code, rig data, or
-  proprietary constants — they operate on a copy you supply and provide.
+**Python tools** in `tools/` use the standard library only:
 
-### Is this piracy?
+| tool | does |
+|---|---|
+| `kaos_unpack.py <kaos.bin> <outDir>` | decodes an update file and splits it into its components (`CPUV2/profiler.bin`, `X/*.xml`, `F/factory.db`, ...) |
+| `kipr2stream.py --profmidi <X/ProfMIDI.xml> <rig.kipr> <out.stream>` | turns a rig file into the ARM-to-DSP message stream a Profiler sends when it loads that rig |
+| `extract_dsp_bootstrap.py <profiler.bin> <outDir>` | extracts the two small boot-stage loaders (not the DSP program) |
 
-Kemper still actively sells the Profiler, which makes this a fair question. Zamphenom needs your
-own DSP firmware segments and your own rig files to do anything at all — without them it's just
-code that boots into an unconfigured state. The repo does not include, and deliberately does not
-document how to derive, the actual 18 DSP program segments a real Profiler runs at boot; that gap
-is open and unsolved by design, not by accident (see [CONTRIBUTING.md](CONTRIBUTING.md)'s "Known
-gap" and "On piracy concerns" sections for the full reasoning, including a dedicated legal-risk
-review of that specific question).
+`panel/Kipr.cpp` is the plug-in's C++ version of `kipr2stream.py`. The two must produce byte-identical output.
 
-This project exists because my own Profiler's hardware is failing and I wanted to keep using the
-rigs and tones I've built over years — see "Why This Exists" above — not to give anyone a free
-substitute for buying one. If you think a change ever crosses that line, open an issue rather than
-assume the maintainer hasn't thought about it.
+## How it works
 
-## Credits & Acknowledgments
+1. The 18 segment files are written into the emulated DSP's P, X and Y memory. The DSP is reset, clocked as on
+   the board, and started at the program's entry point.
+2. The rig is turned into the message stream the ARM processor would send. KernAmp feeds that stream into the
+   DSP's serial host interface (SHI) at the hardware's pace; sending it faster than the real device knocks the
+   firmware out of step.
+3. Guitar audio goes into the ESAI receive slots the way the Profiler's two input ADCs deliver it: slot 1
+   carries the same signal 24 dB lower. The firmware crossfades between the two by input level.
+4. The firmware's output comes out of the ESAI transmit slots. The main stereo output is slots 2 and 3.
+5. Knob and MIDI changes become the parameter messages (NRPN in SysEx) that the ARM side would send. Values the
+   DSP reports back (tempo, looper state, profiling results) come out of the SHI transmit ring.
 
-- **Andre Zaiats** — reverse engineering, Kemper-specific DSP integration, VST development.
-- **[dsp56300 / The Usual Suspects](https://github.com/dsp56300/dsp56300)** — the DSP56300
-  emulator engine that makes this project possible. Years of work on accurate DSP56300 emulation
-  for vintage synth recreation (Access Virus, Nord Lead, Waldorf, and others).
-- **[Motorola / Freescale / NXP](https://www.nxp.com/)** — for publicly documenting the
-  DSP56300 family architecture.
+The [dsp56300](https://github.com/dsp56300/dsp56300) emulator (vendored and modified in `engine/dsp56300/`)
+provides the CPU, the DSP56720 peripherals and the JIT. `core/KemperCore` wraps it as an engine with
+`boot`, `loadRig` and `renderBlock` calls. The plug-in in `vst/KernAmp/` adds the panel, the rig and
+performance handling and the host integration.
 
-## Community
+## Repository layout
 
-- [Discord](https://discord.gg/T4gN9Yrxw) — chat, ask questions, share builds and test results.
+| path | contents |
+|---|---|
+| `core/` | `KemperCore`, the engine wrapper (boot, rig injection, block rendering, JIT scheduling), and a C ABI (`KemperCoreC`) |
+| `engine/dsp56300/` | the modified dsp56300 emulator: `dsp56kEmu`, asmjit, the test runner |
+| `vst/KernAmp/` | the iPlug2 plug-in: `panel/` (front panel, firmware UI data, rig files, performances), `update/` (update-file import), `net/` (Rig Manager link), `usb/` (USB/IP device), `tests/` |
+| `vst/bootstrap.sh`, `vst/patches/`, `vst/cmake/` | dependency fetch, iPlug2 patches, Windows cross toolchain |
+| `examples/render.cpp` | `kernamp_render` |
+| `tools/` | Python tools for update files and rigs |
+| `dsp_segments/1421/MANIFEST.md5` | checksums of the 14.2.1 segment files (no files) |
+| `AGENTS.md` | detailed engineering notes: conventions, pitfalls, how each feature was verified |
 
-## Support This Project
+## Contributing
 
-If you find Zamphenom useful or want to support its development:
+Bug reports, test results and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Never attach
+firmware, segment files, rigs or audio from the device to issues or pull requests.
 
-- [Buy Me a Coffee](https://buymeacoffee.com/andrezaiats)
+## License and legal
 
-Star the repo, share it with fellow Kemper owners, and report bugs — every bit helps.
+KernAmp is licensed under the [GNU General Public License v3.0](LICENSE), like the dsp56300 engine it is built
+on. It is a modified version of Zamphenom. Files carry their original copyright lines plus KernAmp's. The
+history starts from Zamphenom commit `e942abb`, and the KernAmp changes are the difference from it.
+
+KernAmp is not affiliated with, endorsed by or sponsored by Kemper. "Kemper", "Profiler" and related names are
+trademarks of their owner and are used here only to describe compatibility. This repository contains no Kemper
+firmware, DSP program, rigs or other Kemper data, and the software works only with data you supply. You are
+responsible for using only firmware and rigs you are entitled to use.
+
+## Credits
+
+- **Andre Zaiats**: [Zamphenom](https://github.com/andrezaiats/zamphenom), the original Profiler integration
+  on the dsp56300 engine, and the update-file and rig tools.
+- **[dsp56300](https://github.com/dsp56300/dsp56300)** (The Usual Suspects): the DSP56300 emulator and JIT.
+- **[asmjit](https://github.com/asmjit/asmjit)**: the JIT assembler.
+- **[iPlug2](https://github.com/iPlug2/iPlug2)** and the **Steinberg VST3 SDK**: the plug-in framework.
+- Fonts: Roboto (Apache 2.0), Pixel Operator and m5x7 (CC0).
+- Motorola / Freescale / NXP, for the public DSP56300 family and DSP56720 documentation.

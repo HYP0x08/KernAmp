@@ -1,6 +1,6 @@
 # DSP segment manifest -- firmware 14.2.1
 #
-# This is a verification list, not a download: Zamphenom does not ship these files or a tool
+# This is a verification list, not a download: KernAmp does not ship these files or a tool
 # to generate them from a Kemper firmware update file. It exists so that, however you obtain
 # a set of DSP56720 P/X/Y memory segments for firmware 14.2.1, you can confirm you have the
 # exact, complete set the engine expects before trying to run it.

@@ -250,7 +250,7 @@ namespace dsp56k
 			fillWithInitPattern();
 	}
 
-	Memory::Memory(const IMemoryValidator& _memoryMap, TWord _memSizeP, TWord _memSizeXY, TWord _brigedMemoryAddress/* = 0*/, TWord* _externalBuffer/* = nullptr*/)
+	Memory::Memory(const IMemoryValidator& _memoryMap, TWord _memSizeP, TWord _memSizeXY, TWord _brigedMemoryAddress/* = 0*/, TWord* _externalBuffer/* = nullptr*/, std::vector<MemoryMirror> _mirrors/* = {}*/)
 		: m_memoryMap(_memoryMap)
 		, m_size({_memSizeP, _memSizeXY, _memSizeXY})
 		, m_mem({nullptr})
@@ -261,16 +261,21 @@ namespace dsp56k
 		const auto pSize = calcPMemSize(_memSizeP, _memSizeXY, _brigedMemoryAddress);
 		const auto xySize = calcXYMemSize(_memSizeXY, _brigedMemoryAddress);
 
-		m_mmuBuffer.reset(new MemoryBuffer(pSize, xySize, _brigedMemoryAddress));
+		m_mmuBuffer.reset(new MemoryBuffer(pSize, xySize, _brigedMemoryAddress, _mirrors));
 
 		if(m_mmuBuffer->isValid())
 		{
 			x = m_mmuBuffer->ptrX();
 			y = m_mmuBuffer->ptrY();
 			p = m_mmuBuffer->ptrP();
+			m_mirrors = std::move(_mirrors);
 		}
 		else
 		{
+			// only the host MMU can show the same memory at two addresses
+			if(!_mirrors.empty())
+				LOG("Memory mirrors are not available without the host MMU, they are ignored");
+
 			m_mmuBuffer.reset();
 			auto* address = _externalBuffer;
 
@@ -324,7 +329,8 @@ namespace dsp56k
 		// firmware state when targeting a too-broadly-shared address). If the artifact disappears
 		// with this set, the write-back path is causal; if it persists, look elsewhere (the read
 		// path instead). Silent no-op when unset.
-		if(const char* swb = getenv("SUPPRESSWRITEBACK"))
+		static const char* const s_envSUPPRESSWRITEBACK = getenv("SUPPRESSWRITEBACK");	// read once: this runs per instruction / write
+		if(const char* swb = s_envSUPPRESSWRITEBACK)
 		{
 			(void)swb;
 			if(g_lastExecPC == 0x00555d || g_lastExecPC == 0x005561)
@@ -333,7 +339,8 @@ namespace dsp56k
 		// SUPPRESSMAINWRITE=1 -- follow-up to SUPPRESSWRITEBACK above: that test showed the
 		// interpolation write-back is NOT the artifact's source (no reduction in the quiet-gap
 		// spectral test). Testing the MAIN write loop (P:0x53c7/0x53c8) instead.
-		if(const char* smw = getenv("SUPPRESSMAINWRITE"))
+		static const char* const s_envSUPPRESSMAINWRITE = getenv("SUPPRESSMAINWRITE");	// read once: this runs per instruction / write
+		if(const char* smw = s_envSUPPRESSMAINWRITE)
 		{
 			(void)smw;
 			if(g_lastExecPC == 0x0053c7 || g_lastExecPC == 0x0053c8)
@@ -820,7 +827,8 @@ namespace dsp56k
 
 	void Memory::memTranslateAddress(EMemArea& _area, const TWord& _addr) const
 	{
-		if(m_mmuBuffer->isValid())
+		// m_mmuBuffer is null if the host MMU could not be used, do not dereference it
+		if(hasMmuSupport())
 			return;
 
 //		if(_addr >= m_bridgedMemoryAddress)

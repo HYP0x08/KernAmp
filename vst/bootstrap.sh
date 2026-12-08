@@ -33,6 +33,24 @@ else
   echo "iPlug2 present at $have (pinned: $IPLUG2_COMMIT)"
 fi
 
+echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
+# Local fixes to the pinned iPlug2, applied once (a patch that already applies in reverse is in place).
+#   iplug2-app-input-channels.patch (2026-11-20): the standalone app opened every input device with 2 channels; on a
+#   mono input (a MacBook's built-in microphone, one-input interfaces) RtAudio refused the stream, silently -- no audio,
+#   and the plug-in sat at "loading engine..." forever.
+#   iplug2-nanovg-mtl-mipmap-nowait.patch (2026-11-20): NanoVG's Metal backend waited for the GPU after generating the
+#   mipmaps of every new texture (~2.3 ms on the UI thread); the panel re-creates its LCD texture on most frames while a
+#   long rig name scrolls. One command queue runs its buffers in order, so later draws see the mipmaps anyway.
+for p in "$HERE"/patches/iplug2-*.patch; do
+  [ -e "$p" ] || continue
+  if git -C "$IPLUG2_DIR" apply --reverse --check "$p" 2>/dev/null; then
+    echo "already applied: $(basename "$p")"
+  else
+    git -C "$IPLUG2_DIR" apply "$p"
+    echo "applied: $(basename "$p")"
+  fi
+done
+
 echo "== VST3 SDK =="
 # iPlug2's Scripts/cmake/VST3.cmake expects the SDK unpacked at:
 #   Dependencies/IPlug/VST3_SDK/{base,pluginterfaces,public.sdk}/...

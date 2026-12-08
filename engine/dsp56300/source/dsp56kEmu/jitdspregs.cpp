@@ -1,4 +1,5 @@
 #include "jitdspregs.h"
+#include "jitdspregpool.h"
 
 #include "jitmem.h"
 #include "jitblock.h"
@@ -213,7 +214,18 @@ namespace dsp56k
 			const asmjit::Label isBitreverseEma = m_asm.newLabel();
 			const asmjit::Label isMultiWrapEma  = m_asm.newLabel();
 
+#ifdef HAVE_ARM64
+			// AArch64 cmp only takes a 12-bit (optionally <<12) immediate; 0xffffff isn't
+			// encodable (asmjit: InvalidImmediate). Same scratch-register pattern as the 0x007fff
+			// compare in the non-EMA path below.
+			{
+				const RegScratch scratch(m_block);
+				m_asm.mov(r32(scratch), asmjit::Imm(0xffffff));
+				m_asm.cmp(r32(_src), r32(scratch));
+			}
+#else
 			m_asm.cmp(r32(_src), asmjit::Imm(0xffffff));
+#endif
 			m_asm.jz(isLinearEma);
 
 			m_asm.test_(r32(_src));
@@ -353,24 +365,24 @@ namespace dsp56k
 
 	void JitDspRegs::setALU(const TWord _alu, const DspValue& _src, const bool _needsMasking) const
 	{
-		const auto r = static_cast<PoolReg>((pool().isParallelOp() ? PoolReg::DspAwrite : PoolReg::DspA) + _alu);
+		const auto r = static_cast<PoolReg>((pool().aluNeedsWriteReg(_alu) ? PoolReg::DspAwrite : PoolReg::DspA) + _alu);
 
 		pool().write(r, _src);
 
 		if(_needsMasking)
 			mask56(pool().get(r, true, true));
 
-		if(pool().isParallelOp() && !pool().isLocked(r))
+		if(pool().aluNeedsWriteReg(_alu) && !pool().isLocked(r))
 			pool().lock(r);
 	}
 
 	void JitDspRegs::clrALU(const TWord _alu) const
 	{
-		const auto r = static_cast<PoolReg>((pool().isParallelOp() ? PoolReg::DspAwrite : PoolReg::DspA) + _alu);
+		const auto r = static_cast<PoolReg>((pool().aluNeedsWriteReg(_alu) ? PoolReg::DspAwrite : PoolReg::DspA) + _alu);
 		const auto alu = pool().get(r, false, true);
 		m_asm.clr(alu);
 
-		if(pool().isParallelOp() && !pool().isLocked(r))
+		if(pool().aluNeedsWriteReg(_alu) && !pool().isLocked(r))
 			pool().lock(r);
 	}
 
@@ -567,6 +579,17 @@ namespace dsp56k
 
 	void JitDspRegs::mask56(const JitRegGP& _alu) const
 	{
+		if constexpr (g_leftAlignedAlu)
+		{
+			// Left-aligned: the 56 bits already occupy 63..8. Discarding what falls below the accumulator
+			// means clearing the 8 spare LSBs - the invariant that keeps our resolution equal to the hardware.
+#ifdef HAVE_ARM64
+			m_asm.and_(r64(_alu), r64(_alu), Imm(~static_cast<uint64_t>(0xff)));
+#else
+			m_asm.and_(r64(_alu), Imm(-0x100));	// signed so the encoding sign-extends to 0xFFFFFFFFFFFFFF00
+#endif
+			return;
+		}
 #ifdef HAVE_ARM64
 		m_asm.ubfx(r64(_alu), r64(_alu), Imm(0), Imm(56));
 #else

@@ -1,0 +1,64 @@
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 9a356d6af..21180168c 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -588,7 +588,11 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+ 
+   RtAudio::StreamParameters iParams, oParams;
+   iParams.deviceId = inID;
+-  iParams.nChannels = GetPlug()->MaxNChannels(ERoute::kInput); // TODO: flexible channel count
++  // KernAmp patch: at most the input channels the device has. Asking a mono input (a MacBook's built-in microphone,
++  // a one-input interface) for two made openStream fail -- silently: no audio, the plug-in never processed a block.
++  iParams.nChannels = std::min<int>(GetPlug()->MaxNChannels(ERoute::kInput), (int)mDAC->getDeviceInfo(inID).inputChannels);
++  mDeviceInChans = (int)iParams.nChannels;
++  mSilentIn.assign(APP_SIGNAL_VECTOR_SIZE, 0.0);
+   iParams.firstChannel = 0; // TODO: flexible channel count
+ 
+   oParams.deviceId = outID;
+@@ -623,7 +627,7 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+     return false;
+   }
+ 
+-  for (int i = 0; i < iParams.nChannels; i++)
++  for (int i = 0; i < GetPlug()->MaxNChannels(ERoute::kInput); i++)   // KernAmp patch: every plug-in input
+   {
+     mInputBufPtrs.Add(nullptr); //will be set in callback
+   }
+@@ -713,8 +717,8 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
+   
+   if (startWait && !_this->mAudioDone)
+   {
+-    if (doFade)
+-      ApplyFades(pInputBufferD, nins, nFrames, _this->mAudioEnding);
++    if (doFade && pInputBufferD)   // KernAmp patch: only the channels the device delivers
++      ApplyFades(pInputBufferD, _this->mDeviceInChans, nFrames, _this->mAudioEnding);
+     
+     for (int i = 0; i < nFrames; i++)
+     {
+@@ -722,9 +726,9 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
+ 
+       if (_this->mBufIndex == 0)
+       {
+-        for (int c = 0; c < nins; c++)
++        for (int c = 0; c < nins; c++)   // KernAmp patch: inputs the device does not have are silent
+         {
+-          _this->mInputBufPtrs.Set(c, (pInputBufferD + (c * nFrames)) + i);
++          _this->mInputBufPtrs.Set(c, c < _this->mDeviceInChans && pInputBufferD ? (pInputBufferD + (c * nFrames)) + i : _this->mSilentIn.data());
+         }
+         
+         for (int c = 0; c < nouts; c++)
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index e6712a4c1..fa8b214b5 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -271,6 +271,10 @@ private:
+   
+   WDL_PtrList<double> mInputBufPtrs;
+   WDL_PtrList<double> mOutputBufPtrs;
++  // KernAmp patch (vst/patches/iplug2-app-input-channels.patch): the input channels opened on the device (at most
++  // the plug-in's), and a silent signal vector for the plug-in inputs beyond them
++  int mDeviceInChans = 0;
++  std::vector<double> mSilentIn;
+   
+   friend class IPlugAPP;
+ };

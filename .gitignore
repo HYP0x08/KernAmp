@@ -35,6 +35,7 @@ rigs/
 
 # Audio captures and test output
 *.wav
+*.mp3
 *.raw
 *.stream
 audio/
@@ -43,3 +44,18 @@ audio/
 /tmp/
 *.log
 *.dump
+
+# Fetched by vst/bootstrap.sh (pinned iPlug2 + VST3 SDK), never vendored
+vst/iPlug2/
+
+# The maintainer's local research notes, probes and data: not part of the public repository
+research/
+CLAUDE.local.md
+*.f32
+*.pkg
+*.msi
+PROFILING 2-0 Pack/
+
+# Claude Code agent worktrees and local settings
+.claude/worktrees/
+.claude/settings.local.json

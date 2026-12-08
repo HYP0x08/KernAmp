@@ -1,5 +1,6 @@
-// Zamphenom -- a real-time DSP56720 emulator for the Kemper Profiler.
-// Copyright (C) 2026 Andre Zaiats
+// KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
+// Copyright (C) 2026 Andre Zaiats (Zamphenom)
+// Copyright (C) 2026 KernAmp contributors (modifications)
 //
 // This program is free software: you can redistribute it and/or modify it under
 // the terms of the GNU General Public License as published by the Free Software
@@ -48,6 +49,9 @@ struct KemperCoreConfig {
     bool irqInterpreter = false;
     bool noScale = false;
     bool aguBitreverse = true;
+    // single instruction DO loop bodies (the cabinet FIR's MAC loop) iterate in host registers, like REP; see
+    // dsp56k::JitConfig::doLoopBodyInRegisters. 2026-11-20: output bit-identical to the plain JIT, see AGENTS.md
+    bool jitLoopBodyInRegs = true;
     std::vector<uint32_t> jitFixDo;        // default: {0x2f64}
     uint32_t jitInterpLo = 0, jitInterpHi = 0;
 
@@ -67,6 +71,24 @@ struct KemperCoreConfig {
     size_t wavStartFrame = 0;
     size_t totalFrames = 0;                // 0 = auto-compute
     size_t instrPerFrame = 13000;
+
+    // Output look-ahead (2026-11-19, for a future "Live mode"; 0 = off, the default, and then nothing changes).
+    // The firmware plays its main output from a ring in shared RAM that its ESAI transmit interrupt (P:$38, a fast
+    // interrupt: `movep y:(r7)+,x:M_TX2` / `movep x:M_RX0,y:(r7)+`) walks one word pair per TDM slot, 16 words per
+    // frame. Each 64-frame block is processed in place and lands in the ring 100+ frames before the transmitter
+    // reaches it; on hardware that is just the firmware's own buffering (input -> main output latency is 193
+    // frames). With N > 0, renderBlock()'s outL/outR at each frame carry the main stereo pair (slot 2/3) the
+    // transmitter will play N frames later, read straight from that ring: the same samples, N frames earlier.
+    // The DSP itself is not touched (read-only; input timing, Send / slot capture / onTxFrame stay live).
+    // Range (research/latency_probe, 14.2.1 + 14.2.2, JIT (arm64, x86_64) + interpreter, host blocks 16/64/100/512):
+    // 64 bit-exact (out[i] == out_without[i + N]) everywhere, through NRPN bursts and a rig switch, MK1- and
+    // MK2-model rig streams. Larger N fails for a few frames around a rig switch (the firmware writes those blocks
+    // late, and in two passes: the early sample was half the final one): 96 and 100 failed with MK2-model streams
+    // (the plug-in's default), 88 passed. Use 64; do not go above ~80. Clamped to 128.
+    // lookaheadMismatches() counts frames whose early sample later turned out different from what was played
+    // (should stay 0 after the first rig load). Firmware-specific: 14.2.x ring layout; falls back to the live
+    // sample when the transmit interrupt / r7 ring is not recognised.
+    size_t outputLookahead = 0;
 };
 
 // Hooks: raw function pointers + opaque context. RT-safe (no std::function).
@@ -130,6 +152,18 @@ public:
 
     // Render n mono input frames → n stereo output frames (24-bit in int32). RT-safe.
     void renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, size_t n);
+
+    // KemperCoreConfig::outputLookahead diagnostics. Mismatches: frames handed out early whose sample differed from
+    // what the transmitter played N frames later (the early sample was not final yet -- N too large for the DSP
+    // load, or the ring layout is not what the tap expects). Fallbacks: frames where the ring was not recognised
+    // (boot, before the firmware set it up) and the live TX sample was handed out instead.
+    uint64_t lookaheadMismatches() const;
+    uint64_t lookaheadFallbacks() const;
+    // Change KemperCoreConfig::outputLookahead while running (Live mode in the plug-in, 2026-11-19): call between
+    // renderBlock() calls, on the thread that renders. The output jumps by the difference once (a step of N frames
+    // forward or back); the mismatch check starts over. Clamped like the config value.
+    void setOutputLookahead(size_t n);
+    size_t outputLookahead() const;
 
     void setHooks(const KemperCoreHooks& hooks);
 
@@ -233,6 +267,19 @@ public:
     // pair. `buf` must be a flat caller-owned array of size `nSlots * capacity`, laid out as
     // buf[frame*nSlots + slot]. Pass buf=nullptr to disable.
     void setSlotCapture(int32_t* buf, uint32_t nSlots, size_t capacity);
+
+    // Profiling I/O (2026-11-19). For the next renderBlock() calls: `ret` is the Return input (the reference
+    // amp coming back), fed to RX TDM slot 2 -- the only slot the firmware's profiling reads it from; `send`
+    // receives TX slot 0 (Direct Out / Send, where the firmware puts its test signal). Both hold at least as
+    // many frames as renderBlock's `n`; nullptr = silent Return / no Send capture. Caller-owned.
+    void setProfilingIo(const int32_t* ret, int32_t* send);
+
+    // DSP -> ARM: the bytes the firmware queued for the ARM since the last call (at most `max`; the rest stay
+    // for the next call). The firmware writes them, left-justified, into its SHI transmit ring (X:$3C000,
+    // modulo 5000, write pointer X:$23 -- 14.2.x); this reads that ring on its own read pointer, which starts
+    // at the write pointer of the first call, so earlier bytes are skipped. Framing: F4 <func> ... F7 (single
+    // 0x0B, multi 0x06) and F0 00 20 33 00 00 <func 07> ... F7 (blob).
+    size_t readDspToArm(uint8_t* out, size_t max);
 
     // JIT diagnostic config (JITDO, JITMAXOPS, etc.) — harness-only env-var knobs.
     struct JitDiagConfig {

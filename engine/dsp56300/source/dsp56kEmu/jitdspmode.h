@@ -22,7 +22,7 @@ namespace dsp56k
 		// already handled here. Previously ignored because calcAddressingMode() was EMA-unaware
 		// (a real bug on its own, fixed alongside this -- see DSP::set_m() in dsp.cpp for the
 		// matching interpreter-side fix and the full root-cause trace).
-		static constexpr uint32_t SrModeChangeIgnoreBits   = SR_CP1 | SR_CP0                 | SR_CE          | SR_SA | SR_FV | SR_LF | SR_DM |         __SR_12                 | SR_I1 | SR_I0;
+		static constexpr uint32_t SrModeChangeIgnoreBits   = SR_CP1 | SR_CP0                 | SR_CE                   | SR_FV | SR_LF | SR_DM |         __SR_12                 | SR_I1 | SR_I0;
 		static constexpr uint32_t SrModeChangeRelevantBits = (~SrModeChangeIgnoreBits) & 0xffff00;
 
 		void initialize(const DSP& _dsp);

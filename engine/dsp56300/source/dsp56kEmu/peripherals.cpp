@@ -68,8 +68,6 @@ namespace dsp56k
 				{XIO_IPRP, "M_IPRP"},
 				{XIO_IPRC, "M_IPRC"},
 
-				{0xFFFF90, "M_HCKR"},	// SHI Clock Control Register (HCKR)
-				{0xFFFF91, "M_HCSR"},	// SHI Control/Status Register (HCSR)
 			};
 
 			for (const auto& symbol : symbols)
@@ -122,10 +120,16 @@ namespace dsp56k
 
 	void IPeripherals::setDelayCycles(const uint32_t _delayCycles) noexcept
 	{
+		/*	A deadline may only move closer. The one that is set belongs to the peripheral that asked to run at that
+			instruction count, and carrying the remaining delay over to now would postpone it by everything that ran in
+			between. The ESAI is the one that suffers: its deadline is the next slot, and a caller in the middle of a
+			slot used to push it a full slot into the future, so the DSP read status flags of a slot that was over.
+		*/
 		// Pacing hint only (advisory); atomic-relaxed so a concurrent DSP-thread read is torn-free, ordering irrelevant.
-		const auto d = std::min(m_delayCycles.load(std::memory_order_relaxed), _delayCycles);
-		m_delayCycles.store(d, std::memory_order_relaxed);
-		m_targetClock.store(m_dsp->getInstructionCounter() + d, std::memory_order_relaxed);
+		const auto target = m_dsp->getInstructionCounter() + _delayCycles;
+
+		if(target < m_targetClock.load(std::memory_order_relaxed))
+			m_targetClock.store(target, std::memory_order_relaxed);
 	}
 
 	// _____________________________________________________________________________
@@ -382,7 +386,9 @@ namespace dsp56k
 
 	void Peripherals56303::terminate()
 	{
-		m_hi08.terminate();
+		// Not the HI08: the DSP never waits for host data, an empty receive register reads 0. Filling the receive FIFO
+		// made the DSP, which runs until its thread sees the request, take thousands of words that no host sent. The XT
+		// stores host words into a 32 word buffer by interrupt, and they overwrote the code pointer that follows it
 		m_essi0.terminate();
 		m_essi1.terminate();
 	}
@@ -394,12 +400,20 @@ namespace dsp56k
 	, m_esaiClock(*this)
 	, m_esai(*this, MemArea_X, &m_dma)
 	, m_hdi08(*this)
+	, m_shi(*this)
+	, m_dax(*this)
 	, m_timers(*this, Vba_TIMER0_Compare)
 	, m_disableTimers(false)
+	, m_deviceId(0x362)
 	{
 		m_esaiClock.setEsaiDivider(&m_esai, 0);
 		if(_peripherals56367)
+		{
 			m_esaiClock.setEsaiDivider(&_peripherals56367->getEsai(), 0);
+			// one DMA controller for both ESAIs, see Esai::setDma
+			_peripherals56367->getEsai().setDma(&m_dma);
+			m_peripherals56367 = _peripherals56367;
+		}
 	}
 
 	TWord Peripherals56362::read(const TWord _addr, const Instruction _inst)
@@ -416,6 +430,7 @@ namespace dsp56k
 		case Esai::M_RCR:	return m_esai.readReceiveControlRegister();
 		case Esai::M_RCCR:	return m_esai.readReceiveClockControlRegister();
 		case Esai::M_SAISR:	m_esai.markStatusRead(); return m_esai.readStatusRegister();
+		case Esai::M_SAICR:	return m_esai.readControlRegister();
 		case Esai::M_TCR:	return m_esai.readTransmitControlRegister();
 		case Esai::M_TCCR:	return m_esai.readTransmitClockControlRegister();
 		case Esai::M_RX0:
@@ -471,10 +486,12 @@ namespace dsp56k
 //			LOG("Read from " << HEX(_addr));
 			return 0;	//m_mem[_addr - XIO_Reserved_High_First];	// There is nothing connected.
 
+		// no DAX on the DSP56720: X:$FFFFD0-D7 are DMA channel 7/6 (see peripherals.h)
+
 //		case XIO_DSTR:					// DMA status reg
 //			return 0x3f;
-		case XIO_IDR:					// ID Register (CHIDR on DSP56720/56721 -- see setChipId())
-			return m_chipId;
+		case XIO_IDR:					// ID Register (CHIDR on the DSP56720, see setChipId())
+			return m_deviceId;
 
 		case M_AAR0:
 		case M_AAR2:
@@ -613,7 +630,8 @@ namespace dsp56k
 		// has no HDI24/HDI08 module at all (X:$FFFFC2-C9 is Reserved per Table 3-10) -- hdi08.cpp
 		// models the wrong chip's Host Interface, but it's still live-dispatched below. Confirms
 		// whether the Kemper firmware ever touches this range before deciding what to do about it.
-		if(_addr >= HDI08::HCR && _addr <= HDI08::HDR && getenv("HDI08LOG"))
+		static const bool s_hdi08Log = getenv("HDI08LOG") != nullptr;   // read once: getenv is slow on Windows
+		if(_addr >= HDI08::HCR && _addr <= HDI08::HDR && s_hdi08Log)
 			fprintf(stderr, "HDI08 write addr=%06x val=%06x\n", _addr, _val);
 
 		switch (_addr)
@@ -641,6 +659,7 @@ namespace dsp56k
 		case Timers::M_TPLR:		m_timers.writeTPLR	(_val);		return;		// TIMER Prescaler Load Register
 		case Timers::M_TPCR:		m_timers.writeTPCR	(_val);		return;		// TIMER Prescalar Count Register
 		
+		// fork (milestone 1 of the upstream sync): SHI is still the fork's FIFO model, see read()
 		case 0xFFFF91:			// SHI__HCSR
 			return;
 		case 0xFFFF93:			// SHI__HTX — DSP transmit to host
@@ -665,6 +684,7 @@ namespace dsp56k
 		case Esai::M_TX3:
 		case Esai::M_TX4:
 		case Esai::M_TX5:			m_esai.writeTX(_addr - Esai::M_TX0, _val);			return;
+		case Esai::M_TSR:			m_esai.writeTSR();									return;
 		case Esai::M_TSMA:			m_esai.writeTSMA(_val);								return;
 		case Esai::M_TSMB:			m_esai.writeTSMB(_val);								return;
 		case Esai::M_RSMA:			m_esai.writeRSMA(_val);								return;
@@ -746,11 +766,19 @@ namespace dsp56k
 
 	uint32_t Peripherals56362::exec() noexcept
 	{
+		// The DAX derives its own frame rate from XCS and these two clocks. ACI is a pin of its own
+		// and a board is free to drive it from something other than EXTAL, so passing EXTAL here is
+		// an assumption, not a fact - a device whose ACI runs at a different frequency has to say so
+		m_dax.setClocks(m_esaiClock.getSpeedInHz(), m_esaiClock.getExternalClockFrequency());
+
 		auto delay = m_esaiClock.exec();
+		delay = std::min(delay, m_dax.exec());
 		delay = std::min(delay, m_hdi08.exec());
 		if (!m_disableTimers)
 			delay = std::min(delay, m_timers.exec());
 		delay = std::min(delay, m_dma.exec());
+		if(m_execCallback)
+			delay = std::min(delay, m_execCallback());
 		return delay;
 	}
 
@@ -758,10 +786,15 @@ namespace dsp56k
 	{
 		m_esai.reset();
 		m_hdi08.reset();
+		m_shi.reset();
+		m_dax.reset();
 	}
 
 	void Peripherals56362::setSymbols(Disassembler& _disasm) const
 	{
+		SHI::setSymbols(_disasm);
+		DAX::setSymbols(_disasm);
+
 		auto addIR = [&](TWord _addr, const std::string& _symbol)
 		{
 			_disasm.addSymbol(Disassembler::MemP, _addr, "int_" + _symbol);
@@ -807,7 +840,7 @@ namespace dsp56k
 
 	void Peripherals56362::terminate()
 	{
-		m_hdi08.terminate();
+		// not the HDI08, see Peripherals56303::terminate
 		m_esai.terminate();
 	}
 
@@ -832,6 +865,7 @@ namespace dsp56k
 		case Esai::M_RCR_1:			return m_esai.readReceiveControlRegister();
 		case Esai::M_RCCR_1:		return m_esai.readReceiveClockControlRegister();
 		case Esai::M_SAISR_1:		m_esai.markStatusRead(); return m_esai.readStatusRegister();
+		case Esai::M_SAICR_1:		return m_esai.readControlRegister();
 		case Esai::M_TCR_1:			return m_esai.readTransmitControlRegister();
 		case Esai::M_TCCR_1:		return m_esai.readTransmitClockControlRegister();
 		case Esai::M_RX0_1:
@@ -842,7 +876,16 @@ namespace dsp56k
 		case Esai::M_TSMB_1:		return m_esai.readTSMB();
 		case Esai::M_RSMA_1:		return m_esai.readRSMA();
 		case Esai::M_RSMB_1:		return m_esai.readRSMB();
+		case Esai::M_PCRE:			return m_portE.getControl();
+		case Esai::M_PDRE:			return m_portE.dspRead();
+		case Esai::M_PRRE:			return m_portE.getDirection();
 		default:
+			if(m_ioExtRead)
+			{
+				TWord v;
+				if(m_ioExtRead(_addr, v))
+					return v;
+			}
 			return m_mem[_addr - XIO_Reserved_High_First];
 		}
 	}
@@ -873,6 +916,7 @@ namespace dsp56k
 			m_esai.writeTX(_addr - Esai::M_TX0_1, _val);
 			return;
 		}
+		case Esai::M_TSR_1:		m_esai.writeTSR();									return;
 		case Esai::M_TSMA_1:	m_esai.writeTSMA(_val);								return;
 		case Esai::M_TSMB_1:	m_esai.writeTSMB(_val);								return;
 		case Esai::M_RSMA_1:	m_esai.writeRSMA(_val);								return;
@@ -899,12 +943,17 @@ namespace dsp56k
 					_val, (_val >> 6) & 3, (_val >> 14) & 3, (_val >> 22) & 3);
 			return;
 		}
+		case Esai::M_PCRE:		m_portE.setControl(_val);							return;
+		case Esai::M_PDRE:		m_portE.dspWrite(_val);								return;
+		case Esai::M_PRRE:		m_portE.setDirection(_val);							return;
 		default:
 			{
 				static const bool log = getenv("PERIPHUNKLOG") != nullptr;
 				if(log)
 					fprintf(stderr, "PERIPHUNK(Y) write: addr=0x%06x val=0x%06x\n", _addr, _val);
 			}
+			if(m_ioExtWrite && m_ioExtWrite(_addr, _val))
+				return;
 			break;
 		}
 		if (_addr != 0xffffd5)

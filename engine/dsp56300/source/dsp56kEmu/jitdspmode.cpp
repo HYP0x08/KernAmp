@@ -27,7 +27,8 @@ namespace dsp56k
 		// JitDspMode is computed, so the actual sequence of mode recomputations around the DLY
 		// stomp's descriptor reload (P:~0x53bc) can be inspected empirically instead of inferred
 		// from static disassembly.
-		if (getenv("JITMODEWATCH"))
+		static const bool s_modeWatch = getenv("JITMODEWATCH") != nullptr;   // read once: getenv is slow on Windows
+		if (s_modeWatch)
 		{
 			fprintf(stderr, "JITMODEWATCH pc=%06x SR=%06x EMA=%d m6=%06x mode6=%d\n",
 				_dsp.getPC().toWord(), _dsp.regs().sr.toWord() & 0xffffff, ema ? 1 : 0,

@@ -1,5 +1,6 @@
-// Zamphenom -- a real-time DSP56720 emulator for the Kemper Profiler.
-// Copyright (C) 2026 Andre Zaiats
+// KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
+// Copyright (C) 2026 Andre Zaiats (Zamphenom)
+// Copyright (C) 2026 KernAmp contributors (modifications)
 //
 // This program is free software: you can redistribute it and/or modify it under
 // the terms of the GNU General Public License as published by the Free Software

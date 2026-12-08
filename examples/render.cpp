@@ -1,5 +1,6 @@
-// Zamphenom -- a real-time DSP56720 emulator for the Kemper Profiler.
-// Copyright (C) 2026 Andre Zaiats
+// KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
+// Copyright (C) 2026 Andre Zaiats (Zamphenom)
+// Copyright (C) 2026 KernAmp contributors (modifications)
 //
 // This program is free software: you can redistribute it and/or modify it under
 // the terms of the GNU General Public License as published by the Free Software
@@ -13,7 +14,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-// zamphenom_render -- minimal end-to-end example: boot the emulator from a set of DSP
+// kernamp_render -- minimal end-to-end example: boot the emulator from a set of DSP
 // segments, load a rig (an ARM->DSP message stream, see tools/kipr2stream.py), render a mono
 // guitar WAV through it, and write one WAV file per ESAI TDM output slot.
 //
@@ -25,7 +26,7 @@
 // audible output before you write your own integration.
 //
 // Usage:
-//   zamphenom_render [-jit|-int] <segDir> <rig.stream> <input.wav> <output_dir>
+//   kernamp_render [-jit|-int] <segDir> <rig.stream> <input.wav> <output_dir>
 //     -jit  (default) JIT-compile after a short interpreter warmup -- faster
 //     -int  interpreter only -- slower, but the project's own correctness reference
 //
@@ -179,20 +180,12 @@ int main(int argc, char** argv)
     cfg.entry = 0x802;          // the standard fast-boot shortcut (not REALBOOT)
     cfg.spinSkip = { 0x893 };   // 14.2.1 idle-loop PC -- bit-exact speedup
     cfg.instrPerFrame = 44000;
-    // jitAfterFrame=2 (not the "wait for rig load" jitAfterFrame<=1 semantics -- see KemperCore.h)
-    // activates JIT almost immediately, before rig loading even starts. This is safe: the JIT's
-    // own frame-sync fast-forward (skipToFrameSync, jitops_jmp.cpp) is independently gated on rig
-    // load completion (g_esaiFrameSyncJitLoaded), so it stays off during boot/load regardless of
-    // when JIT itself activates -- only the (safe, non-accelerated) JIT-compiled execution of the
-    // boot busy-wait runs early, which is dramatically faster than the interpreter dispatching it.
-    // Confirmed both faster AND more correct than jitAfterFrame=1: the mode transition at the
-    // rig-load boundary that jitAfterFrame<=1 forces lands exactly when post-load NRPN parameter
-    // messages are being processed, corrupting them (Global/Monitor Volume silently not taking
-    // effect) -- jitAfterFrame=2 has no such transition near that window. Verified against
-    // several rig streams, including one exercising stomp types that previously hit a since-fixed
-    // JIT opcode gap during this same early window, with no errNotImplemented and audio matching
-    // the interpreter reference.
-    cfg.jitAfterFrame = useJit ? 2 : -1;
+    // JIT from frame 8000, not 2 (2026-11-18): around frame 2800-4600 the firmware's boot-time linker
+    // patches code in the shared RAM through X writes, which the JIT does not track, so code it compiled
+    // before the patch ran stale and every rig came out ~1.1 dB off the interpreter. From frame 8000 the
+    // linker is done and the JIT compiles the patched code (output bit-identical to the interpreter on
+    // the Crunch rigs). Do not go back to <= 1: that switches modes right as post-load NRPNs are processed.
+    cfg.jitAfterFrame = useJit ? 8000 : -1;
 
     KemperCore core(cfg);
     if (!core.boot()) {
@@ -231,8 +224,8 @@ int main(int argc, char** argv)
 
     // Boot phase: renderStart -> rig-loaded. Amp phase: rig-loaded -> end of render. Whether
     // BOOT_PHASE itself runs under JIT depends on cfg.jitAfterFrame relative to how many frames
-    // boot actually takes -- with the jitAfterFrame=2 default, JIT is active for nearly all of
-    // it. A ratio < 1.0x means that phase cannot keep up with realtime.
+    // boot actually takes -- with the jitAfterFrame=8000 default, JIT takes over during it.
+    // A ratio < 1.0x means that phase cannot keep up with realtime.
     if (timing.rigLoaded) {
         const double bootWallSec = std::chrono::duration<double>(timing.rigLoadedAt - timing.renderStart).count();
         const double bootAudioSec = double(timing.rigLoadedFrame) / kSampleRate;
@@ -250,7 +243,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "BOOT_PHASE  frames=%zu wall=%.3fs audio=%.3fs ratio=%.4fx (%s)\n",
                 timing.rigLoadedFrame, bootWallSec, bootAudioSec, bootRatio,
                 !useJit ? "interpreter" :
-                    (cfg.jitAfterFrame <= 1 ? "interpreter, pre-JIT" : "JIT-eligible from frame 2"));
+                    (cfg.jitAfterFrame <= 1 ? "interpreter, pre-JIT" : "JIT-eligible from frame 8000"));
         fprintf(stderr, "AMP_PHASE   frames=%zu wall=%.3fs audio=%.3fs ratio=%.2fx%s\n",
                 ampFrames, ampWallSec, ampAudioSec, ampRatio,
                 ampRatio < 1.0 ? "  *** BELOW REALTIME ***" : (ampRatio < 1.10 ? "  ** thin margin **" : ""));

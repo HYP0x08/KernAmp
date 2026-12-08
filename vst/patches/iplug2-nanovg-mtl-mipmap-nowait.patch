@@ -1,0 +1,15 @@
+diff --git a/Dependencies/IGraphics/MetalNanoVG/src/nanovg_mtl.m b/Dependencies/IGraphics/MetalNanoVG/src/nanovg_mtl.m
+index 8f74c8070..606af4c61 100644
+--- a/Dependencies/IGraphics/MetalNanoVG/src/nanovg_mtl.m
++++ b/Dependencies/IGraphics/MetalNanoVG/src/nanovg_mtl.m
+@@ -1235,7 +1235,9 @@ enum MNVGTarget mnvgTarget() {
+       [encoder generateMipmapsForTexture:tex->tex];
+       [encoder endEncoding];
+       [commandBuffer commit];
+-      [commandBuffer waitUntilCompleted];
++      // KernAmp patch: no waitUntilCompleted. Command buffers of one queue run in the order they were committed,
++      // so every later draw that samples the texture runs after this blit anyway. The wait stalled the UI thread
++      // ~2.3 ms per texture; the panel re-creates its LCD texture on most frames while a long rig name scrolls.
+     }
+   }
+ 

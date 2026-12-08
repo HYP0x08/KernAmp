@@ -66,10 +66,12 @@ def to_wire(events):
             bank = p[2]
             data = p[7:]
             msgs.append(kwire.enc_blob(bank, data, func=7))
-        elif func == 2:                      # params: <slot> <id_hi> <id_lo> <val_hi val_lo>*
-            slot, idh, idl = p[0], p[1], p[2]
+        elif func in (2, 8):                 # params: <slot> <id_hi> <id_lo> <val_hi val_lo>*
+            slot, idh, idl = p[0], p[1], p[2]   # func 8: values, then as many morph targets (first half only)
             v = p[3:]
             vals = [v[k] * 128 + v[k + 1] for k in range(0, len(v) - 1, 2)]
+            if func == 8 and len(vals) % 2 == 0:
+                vals = vals[:len(vals) // 2]
             if vals:
                 msgs.append(kwire.enc_multi(idh * 128 + idl, vals, slot=slot, func=6))
         # func 3 (strings) and anything else: the ARM does not forward it

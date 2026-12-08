@@ -1,0 +1,81 @@
+# KernAmp UI test v1 -- design coordinates (1400x392 panel at scale 1)
+waitready
+wait 4000
+dump 00_reset
+wait 3000
+dump 01_base
+snap 01_home
+# EQ page, Bass (soft knob 1) to minimum, then maximum
+click 692 63
+wait 600
+dump 02_eqpage
+snap 02_eq
+drag 523 355 250
+wait 2500
+dump 03_reset
+wait 3000
+dump 04_bass_min
+snap 04_bass_min
+drag 523 355 -400
+wait 2500
+dump 05_reset
+wait 3000
+dump 06_bass_max
+snap 06_bass_max
+drag 523 355 100
+click 692 63
+wait 600
+# reverb page, switch the module off and on
+click 966 74
+wait 600
+dump 07_reverb
+snap 07_reverb
+click 1003 218
+wait 600
+dump 08_reverb_off
+snap 08_reverb_off
+click 1003 218
+click 914 218
+wait 2500
+dump 09_reset
+wait 3000
+dump 10_base2
+# noise gate fully up
+drag 330 140 -250
+wait 2500
+dump 11_reset
+wait 3000
+dump 12_gate_max
+snap 12_gate_max
+drag 330 140 250
+# master volume to maximum
+drag 1050 140 -250
+wait 2500
+dump 13_reset
+wait 3000
+dump 14_master_max
+snap 14_master_max
+drag 1050 140 140
+# amplifier page and paging
+click 642 74
+wait 600
+dump 15_amp_p1
+snap 15_amp_p1
+click 957 267
+wait 600
+dump 16_amp_p2
+snap 16_amp_p2
+click 957 267
+wait 600
+dump 17_amp_p3
+click 914 218
+# next rig with the RIG cross, debounced, re-warm
+click 1204 322
+wait 400
+dump 18_pending
+waitready
+wait 3000
+dump 19_reset
+wait 3000
+dump 20_next_rig
+snap 20_next_rig

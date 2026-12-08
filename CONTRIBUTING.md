@@ -1,73 +1,56 @@
-# Contributing to Zamphenom
+# Contributing to KernAmp
 
-Thanks for your interest in Zamphenom. This is a solo reverse-engineering project, currently
-maintained by a single lead maintainer ([@andrezaiats](https://github.com/andrezaiats)) who makes
-the final call on scope, architecture, and what gets merged. Outside contributions, testing, and
-ideas are genuinely welcome — this note just sets expectations up front so nobody is surprised.
-
-Chat/questions: [Discord](https://discord.gg/T4gN9Yrxw). Bugs and code go through GitHub issues
-and PRs as described below.
+Thanks for your interest. KernAmp is a small project. Bug reports, test results and pull requests are welcome.
+Issues and pull requests on GitHub are the place for all of it.
 
 ## Ways to help
 
-- **Test on real hardware.** If you own a Kemper Profiler, A/B comparisons between the real unit
-  and Zamphenom's output (same rig, same input) are the single most valuable thing you can
-  contribute right now — see "Current Status" in the [README](README.md) for what's still
-  unvalidated (most stomp/effect types, cabinet simulation).
-- **Report bugs.** Open a GitHub issue. Include: your OS/DAW, the rig you loaded (name is enough,
-  you don't need to attach the file), what you expected vs. what you heard, and a short audio
-  clip if the issue is about tone/artifacts rather than a crash.
-- **Platform builds.** Windows and macOS VST3 builds are not yet set up — help getting the build
-  working cross-platform (see "Building" in the README) is welcome.
-- **Code.** Bug fixes and stomp/effect validation work are the most useful category right now.
-  For anything larger (architecture changes, new subsystems), open an issue to discuss the
-  approach before investing time in a PR — it avoids wasted work if the direction doesn't fit.
+- **A/B against a real Profiler.** This is the most valuable contribution right now. Use the same rig, the same
+  DI track and the same output (main L/R) on the device and in KernAmp, and describe or measure the difference.
+  Name the rig and the OS version, but do not attach the rig file itself.
+- **Bug reports.** Include your OS, your DAW (or the standalone app), the host sample rate and buffer size, the
+  Profiler OS version you imported, what you did, what you expected and what happened. The text on the DSP Info
+  page and the status line helps. For a sound problem, a short clip of KernAmp's output is fine; a clip of the
+  real device's output for comparison is even better.
+- **Code.** Fixes, platform work (Linux, native Windows builds) and checks of effect types against the hardware
+  are all useful. For anything large, such as a new subsystem or an engine change, open an issue first so the
+  approach can be discussed before you invest the time.
 
-## Known gap: DSP segment extraction from a firmware update file
+## Ground rules
 
-Zamphenom is BYOF (Bring Your Own Firmware), but the repo currently only gets you partway there:
-`tools/kaos_decode.py`/`kaos_unpack.py` decode a Kemper firmware update file down to its ARM
-image, and `tools/extract_dsp_bootstrap.py` pulls two small boot-stage loaders out of that image
-— see the README's "Bring Your Own Firmware" section for exactly what these do and don't cover.
-**Deriving the actual 18 DSP segment files a real Profiler runs is not implemented here.**
+- **No Kemper data in the repository, issues or pull requests.** That means firmware, update files, DSP segment
+  files, unpacked firmware resources, rigs, performances and recordings from the device. `.gitignore` blocks the
+  usual file types; do not work around it, and do not embed such data or constants derived from it in code.
+- **Producing the DSP segment files is out of scope.** KernAmp works with segment files the user supplies. Pull
+  requests that derive them from an update file or a device will not be merged.
+- **Bit-exactness.** Do not build with `-ffast-math` or anything else that changes fixed-point results.
+- **Signal-path changes need evidence.** A passing build is not enough for anything that can change the sound.
+  Say how you verified the change, for example:
+  - output identical to the interpreter (`kernamp_render -int`, or the e2e tests)
+  - output identical before and after the change
+  - a measured difference that you can explain
+  - an A/B with real hardware
+- **Engine changes:** run `dsp56kTestRunner` (it needs no firmware). If you change JIT semantics, change both the
+  x64 and the aarch64 backend.
+- **Rig streams:** `tools/kipr2stream.py` and `vst/KernAmp/panel/Kipr.cpp` must produce byte-identical streams.
+  Change both together.
 
-This is a known, open gap, not an oversight. It's a nontrivial reverse-engineering problem in its
-own right, and closing it is **not something the maintainer is committing to build or support on
-any timeline**. `dsp_segments/1421/MANIFEST.md5` exists so that however you end up with a set of
-segments, you can verify it's the right one. If you make progress here and want to contribute it
-back, open an issue first — there are real legal-risk tradeoffs involved (see the README's Legal
-section) that need to be thought through before anything in this area gets merged.
-
-## On piracy concerns
-
-Kemper actively sells the Profiler today, and it's a fair question whether an emulator for a
-currently-shipping product is any different from piracy. Two things keep this project on the
-right side of that line, and I intend to keep it that way:
-
-1. **BYOF/BYOR is load-bearing, not decorative.** The repo ships no Kemper firmware, code, or rig
-   data. Without your own legally-obtained firmware dump and your own rig files, Zamphenom does
-   nothing at all.
-2. **The one gap that would actually change that — deriving the 18 DSP program segments from a
-   firmware file — is deliberately left unsolved and undocumented here** (see "Known gap" above).
-   This isn't "we haven't gotten around to it yet": it was evaluated concretely, including a
-   dedicated legal-risk review, and kept out on purpose. Any PR toward closing it gets the same
-   discussion before anything is considered, not after.
-
-This project exists to keep using my own aging, failing hardware — not to hand anyone a free
-substitute for buying a Profiler. If that distinction ever stops holding up in practice, I'd
-rather hear about it directly (open an issue) than have it argued out in a comment thread.
+[AGENTS.md](AGENTS.md) holds the detailed engineering notes: the runtime data flow, engine constants, threading
+rules, known pitfalls and how each feature was verified. Read it before you touch the engine, the JIT or the
+audio thread.
 
 ## Pull requests
 
-- Fork, branch, PR against `main`. Small, focused PRs are much easier to review than large ones.
-- By submitting a PR you agree your contribution is licensed under the project's GPLv3 license
-  (see [LICENSE](LICENSE)) — no separate CLA.
-- Match the existing C++17 style in the codebase. Don't add `-ffast-math` or anything else that
-  breaks the fixed-point bit-exactness the DSP56720 emulation depends on.
-- If your change affects audio output, say how you verified it (A/B against real hardware,
-  listening test, etc.) — "it compiles" isn't enough for anything touching the signal path.
+- Branch from `master` and open the pull request against `master`. Small, focused pull requests are much easier
+  to review.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`fix(jit): ...`,
+  `feat(vst): ...`, `docs: ...`).
+- Match the existing C++17 style. Keep the explanatory comments: they record why things are the way they are,
+  often with the measurements behind them.
+- By opening a pull request you agree that your contribution is licensed under the GPLv3 (see
+  [LICENSE](LICENSE)). There is no separate CLA.
 
-## Code of conduct
+## Conduct
 
-Be respectful. This is a hobby project built and maintained in spare time — assume good faith,
-and remember the maintainer isn't obligated to accept every PR or implement every request.
+Be respectful and assume good faith. This is a spare-time project, and not every request or pull request can be
+taken up.

@@ -1,5 +1,6 @@
-// Zamphenom -- a real-time DSP56720 emulator for the Kemper Profiler.
-// Copyright (C) 2026 Andre Zaiats
+// KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
+// Copyright (C) 2026 Andre Zaiats (Zamphenom)
+// Copyright (C) 2026 KernAmp contributors (modifications)
 //
 // This program is free software: you can redistribute it and/or modify it under
 // the terms of the GNU General Public License as published by the Free Software
@@ -38,7 +39,7 @@ using namespace dsp56k;
 
 namespace dsp56k {
     extern bool g_esaiFrameSyncSpinloopOpt;
-    extern bool g_esaiFrameSyncJitLoaded;
+    extern bool g_esaiSpinloopTfsOnly;
     extern bool g_interruptsUseInterpreter;
     extern bool g_noScale;
 }
@@ -75,8 +76,12 @@ struct KemperCore::Impl {
 
     // renderBlock state: set before each call, read by ESAI callbacks
     const int32_t* rxBuf = nullptr;
+    size_t         rxLen = 0;          // samples available at rxBuf
     int32_t*       txBufL = nullptr;
     int32_t*       txBufR = nullptr;
+    const int32_t* retBuf = nullptr;   // setProfilingIo: Return input -> RX slot 2
+    int32_t*       sendBuf = nullptr;  // setProfilingIo: TX slot 0 (Send) capture
+    uint32_t       armReadPos = ~0u;   // readDspToArm: our read pointer into the SHI transmit ring
     size_t         rxPos = 0;
     size_t         txPos = 0;
     size_t         framesToProduce = 0;
@@ -98,10 +103,21 @@ struct KemperCore::Impl {
     // Harness RX input (single-sample, set by setNextRxSample)
     int32_t nextRxSample = 0;
 
+    // Output look-ahead (KemperCoreConfig::outputLookahead): what was handed out early, per absolute frame, to check
+    // against what the transmitter really plays when that frame comes round.
+    struct LookaheadEntry { int32_t l = 0, r = 0; bool valid = false; };
+    static constexpr size_t kLookaheadHist = 256;   // > the largest allowed N (kMaxLookahead)
+    static constexpr size_t kMaxLookahead = 128;
+    LookaheadEntry laHist[kLookaheadHist];
+    uint64_t laMismatches = 0, laFallbacks = 0;
+    bool     laRingCode = false;                     // P:$38/$39 hold the ring-walking TX interrupt (checked per block)
+    bool tapRing(size_t n, int32_t& l, int32_t& r);
+
     // JIT state
     bool    useJit = false;
     bool    jitActive = false;
     std::set<uint32_t> jitFixDoSet;
+    uint32_t jitFixDoLo = 0xffffffff, jitFixDoHi = 0;   // bounds of jitFixDoSet: the set is looked up once per JIT block otherwise
 
     // Rig injection state (slice 3)
     std::vector<uint8_t> rigQueue;     // queued SysEx bytes to inject
@@ -115,7 +131,11 @@ struct KemperCore::Impl {
         hasSpinSkip  = !c.spinSkip.empty();
         hasSpinSkip2 = !c.spinSkip2.empty();
         useJit = (c.jitAfterFrame >= 0);
+        if (cfg.outputLookahead > kMaxLookahead) cfg.outputLookahead = kMaxLookahead;
         jitFixDoSet.insert(c.jitFixDo.begin(), c.jitFixDo.end());
+        if (!jitFixDoSet.empty()) { jitFixDoLo = *jitFixDoSet.begin(); jitFixDoHi = *jitFixDoSet.rbegin(); }
+        // no JIT frame-sync fast-forward until the first rig has finished loading (set true in feedRigBytes)
+        dsp.setFrameSyncSkipAllowed(false);
     }
 
     void installEsaiCallbacks();
@@ -168,13 +188,29 @@ void KemperCore::Impl::installEsaiCallbacks()
         // back to nextRxSample (setNextRxSample()'s single-sample path) -- e.g. a round-robin
         // dual-core driver that doesn't use renderBlock()'s per-block frame loop at all.
         // Both are already in 24-bit signed format from the caller.
-        int32_t v24 = rxBuf ? rxBuf[rxPos] : nextRxSample;
+        // A single exec step can run for many frames: the interpreter runs a whole DO loop in one call, and the
+        // firmware's boot-time linker loop lasts ~1800 frames. The buffer only covers the frames the caller asked
+        // for, so past its end the input is silence. Before 2026-11-18 it read on past the caller's buffer and fed
+        // that memory to the DSP as input (seen in the raw RX ring at Y:$39000 during boot).
+        int32_t v24 = rxBuf ? (rxPos < rxLen ? rxBuf[rxPos] : 0) : nextRxSample;
+        // Profiling Return (setProfilingIo): RX slot 2, measured 2026-11-19 -- only slot 2 lets the firmware's
+        // return level search succeed (slot 3's role is unknown; it stays silent)
+        const TWord ret = (TWord)((retBuf && rxBuf && rxPos < rxLen ? retBuf[rxPos] : 0) & 0xffffff);
         rxPos++;
         const TWord v = (TWord)(v24 & 0xffffff);
         if (f.size() < 8) f.resize(8);
+        // The firmware reads only RX0 (fast interrupt P:$39) but takes two TDM slots of it as the guitar input:
+        // two ADC channels of the same jack, slot 1 with 24 dB (x1/16) less gain than slot 0. An envelope-driven
+        // crossfade moves from slot 0 to slot 1 as the input gets loud. Measured 2026-11-18 by sweeping the
+        // slot 1 level against the input level: only slot 1 = slot 0 / 16 makes the dry output linear (constant
+        // -18.9 dB from -40 to 0 dBFS input, crest factor kept); the same sample in both slots turned the input
+        // stage into a level-dependent expander (+20 dB of gain change over that range), and slot 0 alone made the
+        // main path go silent from about -6 dBFS on. The other slots carry nothing here, so they stay silent.
+        // The caller's sample is the slot 0 (high gain) channel.
+        const TWord v1 = (TWord)((v24 >> 4) & 0xffffff);
         for (uint32_t sl = 0; sl < f.size(); ++sl)
             for (uint32_t r = 0; r < Audio::RxRegisterCount; ++r)
-                f[sl][r] = v;
+                f[sl][r] = sl == 0 ? v : sl == 1 ? v1 : sl == 2 ? ret : 0;
     });
 
     // TX callback: capture stereo output (slot2=L, slot3=R) and fire hook.
@@ -186,10 +222,27 @@ void KemperCore::Impl::installEsaiCallbacks()
     // matching real hardware's factory default) lives on slot2/slot3.
     esai.setWriteTxCallback([this](uint64_t&, const Audio::TxFrame& f) {
         currentFrame++;
-        if (txBufL && txBufR && txPos < framesToProduce) {
-            txBufL[txPos] = f.size() > 2 ? sext24(f[2][2]) : 0;  // slot2, TX2
-            txBufR[txPos] = f.size() > 3 ? sext24(f[3][2]) : 0;  // slot3, TX2
+        int32_t outL = f.size() > 2 ? sext24(f[2][2]) : 0;  // slot2, TX2
+        int32_t outR = f.size() > 3 ? sext24(f[3][2]) : 0;  // slot3, TX2
+        if (const size_t la = cfg.outputLookahead) {
+            // the frame playing now was handed out `la` frames ago: was it final then?
+            auto& h = laHist[(currentFrame - 1) % kLookaheadHist];
+            if (h.valid && (h.l != outL || h.r != outR)) laMismatches++;
+            h.valid = false;
+            int32_t el, er;
+            if (tapRing(la, el, er)) {
+                laHist[(currentFrame - 1 + la) % kLookaheadHist] = {el, er, true};
+                outL = el; outR = er;
+            } else {
+                laFallbacks++;
+            }
         }
+        if (txBufL && txBufR && txPos < framesToProduce) {
+            txBufL[txPos] = outL;
+            txBufR[txPos] = outR;
+        }
+        if (sendBuf && txPos < framesToProduce)
+            sendBuf[txPos] = f.size() > 0 ? sext24(f[0][2]) : 0;   // slot0, TX2: Direct Out / Send
         txPos++;
         if (slotBuf && slotPos < slotFramesToProduce) {
             for (uint32_t sl = 0; sl < slotCapacityCount; ++sl)
@@ -233,17 +286,69 @@ void KemperCore::Impl::installEsaiCallbacks()
     });
 }
 
+// Output look-ahead (KemperCoreConfig::outputLookahead), measured 2026-11-19 with research/ring_probe and
+// research/latency_probe:
+// - The ESAI transmit-data interrupt is a fast interrupt at P:$38/$39: `movep y:(r7)+,x:M_TX2` then
+//   `movep x:M_RX0,y:(r7)+`. Per TDM slot it reads the slot's TX word and stores the RX word right behind it, so the
+//   ring holds a (TX, RX) word pair per slot, 16 words per frame. In 14.2.x r7 walks Y:$39000 with m7 = $BFF:
+//   3072 words = 192 frames = 3 blocks of 64.
+// - At this callback r7 is frame aligned and the frame being played is the 16 words just behind it (interpreter:
+//   4000 of 4000 callbacks; slot s of the played frame == the word the ISR read at r7 - 16 + 2 s).
+// - The firmware writes each processed block back over the same ring positions (writers P:$18E8-$19B3), so a sample
+//   comes out one revolution (192 frames) after it came in: 193 frames input -> main output. The last write of a
+//   main-output word lands 103-190 frames before the transmitter reads it (interpreter, 10 rigs, 16000 frames each,
+//   minimum 103 shortly after a rig load; typically 111-117 for a block's first frame, i.e. a block is back in the
+//   ring ~11-17 frames after its last input frame). At the very start of the first rig load after boot it drops
+//   to 6 (inaudible: the output is at -126 dBFS then); around later rig switches it dips for a few blocks. Hence
+//   the frame N ahead, at r7 - 16 + 16 N, is already final for N up to about 90 (64 verified bit-exact
+//   everywhere, see KemperCore.h).
+// - Most of that margin is the firmware's own triple buffering (a block is played a whole ring revolution after
+//   its input arrived, up to two blocks after it is ready). Part of it is probably emulator speed: the emulated
+//   ESAI ticks a slot every 2080 instructions (EsxiClock, reset PCTL $2B60C2 at an assumed 48 kHz stereo), 16640
+//   instructions per 8-slot frame (measured). If the real chip ran at the reset-PCTL 199.68 MHz it would have
+//   4528 cycles per 44.1 kHz frame, i.e. less time per frame -- an estimate only: the ARM sets the PLL at run
+//   time and instructions are not cycles.
+// Returns false (caller plays the live TX sample) when r7/m7 do not look like that ring, e.g. during boot.
+bool KemperCore::Impl::tapRing(size_t n, int32_t& l, int32_t& r)
+{
+    if (!laRingCode) return false;
+    const TWord m7 = dsp.regs().m[7].toWord();
+    const TWord r7 = dsp.regs().r[7].toWord();
+    // modulo addressing (m7 = size - 1, below $8000), whole frames, room for n frames ahead plus the one playing
+    if (m7 == 0 || m7 >= 0x7fff) return false;
+    const TWord size = m7 + 1;
+    if (size % 16 || size / 16 <= n + 1) return false;
+    TWord span = 1;
+    while (span < size) span <<= 1;
+    const TWord base = r7 & ~(span - 1);
+    const TWord off = r7 - base;
+    if (off >= size || (off & 15)) return false;
+    const TWord at = base + (off + size - 16 + TWord(16 * (n % (size / 16)))) % size;
+    l = sext24(mem.get(MemArea_Y, at + 4));   // slot 2 TX word
+    r = sext24(mem.get(MemArea_Y, at + 6));   // slot 3 TX word
+    return true;
+}
+
 void KemperCore::Impl::configureJit()
 {
     if (jitConfigured || !useJit) return;
     jitConfigured = true;
 
+    // These three are still process-global (they apply to every engine in the process). They are research
+    // switches, off in the plugin and the examples, so several engines per process (2026-11-19: one per
+    // plugin instance) never disagree about them.
     if (cfg.noScale)        { dsp56k::g_noScale = true; }
     if (cfg.irqInterpreter) { dsp56k::g_interruptsUseInterpreter = true; }
     if (cfg.jitNoSpin)      { dsp56k::g_esaiFrameSyncSpinloopOpt = false; }
+    // The upstream JIT also fast-forwards spins on RFS/TDE/RDF; only the TFS spin is validated against the
+    // interpreter for the Kemper firmware, so keep the others off. Process-global too, but every engine sets
+    // the same value and nothing clears it; written only once so a second engine warming up does not write
+    // to a variable the first one's JIT is reading.
+    if (!dsp56k::g_esaiSpinloopTfsOnly) dsp56k::g_esaiSpinloopTfsOnly = true;
 
     auto jcfg = dsp.getJit().getConfig();
     jcfg.aguSupportBitreverse = cfg.aguBitreverse;
+    jcfg.doLoopBodyInRegisters = cfg.jitLoopBodyInRegs;
     dsp.getJit().setConfig(jcfg);
 
     if (cfg.jitInterpHi > cfg.jitInterpLo)
@@ -256,13 +361,15 @@ void KemperCore::Impl::configureJit()
 
 // ---- helpers ----
 
-static void loadSegmentData(Memory& mem, char space, uint32_t addr,
-                            const uint8_t* raw, size_t rawLen)
+// Returns the highest P address written (or -1 if none), so the caller can tell the JIT about it.
+static int64_t loadSegmentData(Memory& mem, char space, uint32_t addr,
+                               const uint8_t* raw, size_t rawLen)
 {
     EMemArea ar = space == 'P' ? MemArea_P
                : space == 'Y' ? MemArea_Y
                :                 MemArea_X;
     bool ext = addr >= 0x30000;
+    int64_t maxP = -1;
     for (size_t i = 0; i + 3 <= rawLen; i += 3) {
         uint32_t w = ((uint32_t)raw[i] << 16) | ((uint32_t)raw[i+1] << 8) | raw[i+2];
         uint32_t idx = (uint32_t)(i / 3);
@@ -270,10 +377,28 @@ static void loadSegmentData(Memory& mem, char space, uint32_t addr,
             mem.set(MemArea_P, addr + idx, w);
             mem.set(MemArea_X, addr + idx, w);
             mem.set(MemArea_Y, addr + idx, w);
+            maxP = std::max<int64_t>(maxP, addr + idx);
         } else {
             mem.set(ar, addr + idx, w);
+            if (ar == MemArea_P)
+                maxP = std::max<int64_t>(maxP, addr + idx);
         }
     }
+    return maxP;
+}
+
+// Memory::set() (used by the segment preloader) does not notify the JIT about P writes. On
+// platforms where MmuArray reserves the whole P range up front (Linux/Windows MMU path) that's
+// harmless, but on macOS MmuArray uses its fallback (a vector grown on P-write notifications),
+// so the JIT entry table stays NULL and the first interrupt (e.g. SHI 0x44, dispatched through
+// m_jitEntries even in interpreter mode) dereferences it. clearOpcodeCache(addr) is the DSP's
+// public "P memory changed" notification; one call at the highest written address sizes the
+// table for everything below it. (The opcode cache itself is already all-unresolved after
+// construction, so per-address invalidation isn't needed here.)
+static void notifyPreloadedP(DSP& dsp, int64_t maxP)
+{
+    if (maxP >= 0)
+        dsp.clearOpcodeCache((TWord)maxP);
 }
 
 // ---- construction / destruction ----
@@ -314,6 +439,7 @@ bool KemperCore::boot()
                 files.push_back(n);
         }
         std::sort(files.begin(), files.end());
+        int64_t maxP = -1;
         for (auto& fn : files) {
             size_t p1 = fn.find('_'), p2 = fn.find('_', p1+1), p3 = fn.find('_', p2+1);
             if (p3 == std::string::npos) continue;
@@ -324,8 +450,9 @@ bool KemperCore::boot()
                                       std::istreambuf_iterator<char>());
             if (raw.empty()) continue;
             char space = sp == "P" ? 'P' : sp == "Y" ? 'Y' : 'X';
-            loadSegmentData(d.mem, space, ad, raw.data(), raw.size());
+            maxP = std::max(maxP, loadSegmentData(d.mem, space, ad, raw.data(), raw.size()));
         }
+        notifyPreloadedP(d.dsp, maxP);
     }
 
     if (d.cfg.loaderState) {
@@ -387,8 +514,10 @@ bool KemperCore::bootFromBuffers(const KemperSegment* segs, size_t count)
     d.pX.getEsaiClock().setExternalClockFrequency(24576000);
     d.pX.getEsaiClock().setPCTL(0x2B60C2);
 
+    int64_t maxP = -1;
     for (size_t i = 0; i < count; ++i)
-        loadSegmentData(d.mem, segs[i].space, segs[i].addr, segs[i].data, segs[i].len);
+        maxP = std::max(maxP, loadSegmentData(d.mem, segs[i].space, segs[i].addr, segs[i].data, segs[i].len));
+    notifyPreloadedP(d.dsp, maxP);
 
     if (d.cfg.loaderState) {
         d.dsp.regs().omr = TReg24(0x80);
@@ -408,17 +537,24 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
     auto& d = *m_impl;
 
     d.rxBuf = in;
+    d.rxLen = in ? n : 0;
     d.txBufL = outL;
     d.txBufR = outR;
     d.rxPos = 0;
     d.txPos = 0;
     d.framesToProduce = n;
+    // outputLookahead: the tap only trusts r7 while the ESAI transmit vector holds the ring-walking fast interrupt
+    // (the two instruction words of `movep y:(r7)+,x:$ffffa2` / `movep x:$ffffa8,y:(r7)+`)
+    if (d.cfg.outputLookahead)
+        d.laRingCode = d.mem.get(MemArea_P, 0x38) == 0x07df62 && d.mem.get(MemArea_P, 0x39) == 0x075f68;
 
     const uint64_t maxInstr = n * d.cfg.instrPerFrame + 1000000;
 
     for (uint64_t k = 0; k < maxInstr && d.txPos < n; ++k) {
-        // Rig injection: pace SHI bytes into the DSP (once per frame boundary)
-        d.feedRigBytes();
+        // Rig injection: pace SHI bytes into the DSP (once per frame boundary). The test in front is the one that
+        // feedRigBytes starts with: the loop runs once per JIT block, and outside of a rig load the call was 3-4 % of
+        // the run time (2026-11-20 profile)
+        if (d.rigInjecting) d.feedRigBytes();
 
         // SPINSKIP: skip frame-sync busy-wait (brclr M_TFS)
         if (d.hasSpinSkip && d.pX.shiRxCount() == 0) {
@@ -426,10 +562,17 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
             for (uint32_t a : d.cfg.spinSkip) {
                 if (a == pcnow) {
                     auto* p = static_cast<Peripherals56362*>(d.dsp.getPeriph(0));
-                    const TWord rem = p->getEsaiClock().getRemainingInstructionsForTransmitFrameSync<true>();
+                    const TWord rem = p->getEsaiClock().getRemainingInstructionsUntil<true>(p->getEsai().getTransmitFrameSync() != 0);
                     const uint32_t untilPeriph = d.dsp.getRemainingPeripheralsCycles();
                     const TWord step = (rem < untilPeriph) ? rem : (TWord)untilPeriph;
-                    if (step > 1) { d.dsp.fastForward(step-1, step-1); d.spinSkips++; }
+                    // All the way to the next event (2026-11-20; was step-1). Stopping one short made every event two
+                    // trips through here: the spin instruction ran once more right before the event, read the status
+                    // register while nothing could have changed yet and took the spin again, and only the next exec()
+                    // ran the peripherals. Now the peripherals run first and the spin instruction reads the status
+                    // after the event, at the same instruction count as before (the skipped read is counted by the
+                    // fast-forward instead). Output bit-identical to step-1 and to the interpreter without SPINSKIP
+                    // (see AGENTS.md); 35 % of all returns to this loop were this spin.
+                    if (step > 0) { d.dsp.fastForward(step, step); d.spinSkips++; }
                     break;
                 }
             }
@@ -441,7 +584,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
             for (uint32_t a : d.cfg.spinSkip2) {
                 if (a == pcnow) {
                     auto* p = static_cast<Peripherals56362*>(d.dsp.getPeriph(0));
-                    const TWord rem = p->getEsaiClock().getRemainingInstructionsForTransmitFrameSync<false>();
+                    const TWord rem = p->getEsaiClock().getRemainingInstructionsUntil<false>(p->getEsai().getTransmitFrameSync() != 0);
                     const uint32_t untilPeriph = d.dsp.getRemainingPeripheralsCycles();
                     const TWord step = (rem < untilPeriph) ? rem : (TWord)untilPeriph;
                     if (step > 1) { d.dsp.fastForward(step-1, step-1); d.spinSkips++; }
@@ -458,7 +601,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
                 pcNow >= d.cfg.jitInterpLo && pcNow < d.cfg.jitInterpHi)
                 d.dsp.execInterpreter();
             // JITFIXDO: interpret known-bad do instructions
-            else if (!d.jitFixDoSet.empty() && d.jitFixDoSet.count(pcNow))
+            else if (pcNow >= d.jitFixDoLo && pcNow <= d.jitFixDoHi && d.jitFixDoSet.count(pcNow))
                 d.dsp.execInterpreter();
             else
                 d.dsp.exec();
@@ -501,7 +644,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
             d.rigInjecting = false;
             d.rigLoadedAt = d.currentFrame;
             d.spinSkip2Armed = true;
-            dsp56k::g_esaiFrameSyncJitLoaded = true;
+            d.dsp.setFrameSyncSkipAllowed(true);
             if (d.hooks.onRigLoaded)
                 d.hooks.onRigLoaded(d.hooks.ctx, d.currentFrame);
         }
@@ -537,7 +680,7 @@ void KemperCore::Impl::feedRigBytes()
             rigInjecting = false;
             rigLoadedAt = fr;
             spinSkip2Armed = true;
-            dsp56k::g_esaiFrameSyncJitLoaded = true;
+            dsp.setFrameSyncSkipAllowed(true);
             if (hooks.onRigLoaded)
                 hooks.onRigLoaded(hooks.ctx, fr);
         }
@@ -573,7 +716,7 @@ void KemperCore::Impl::feedRigBytes()
         rigInjecting = false;
         rigLoadedAt = fr;
         spinSkip2Armed = true;
-        dsp56k::g_esaiFrameSyncJitLoaded = true;
+        dsp.setFrameSyncSkipAllowed(true);
 
         if (hooks.onRigLoaded)
             hooks.onRigLoaded(hooks.ctx, fr);
@@ -609,6 +752,16 @@ void KemperCore::sendSysEx(const uint8_t* data, size_t len)
 bool KemperCore::isRigLoading() const { return m_impl->rigInjecting; }
 size_t KemperCore::rigLoadedFrame() const { return m_impl->rigLoadedAt; }
 size_t KemperCore::frameCount() const { return m_impl->currentFrame; }
+void KemperCore::setOutputLookahead(size_t n) {
+    if (n > Impl::kMaxLookahead) n = Impl::kMaxLookahead;
+    if (n == m_impl->cfg.outputLookahead) return;
+    m_impl->cfg.outputLookahead = n;
+    for (auto& h : m_impl->laHist) h.valid = false;   // what was handed out early under the old N is not checked
+    if (n) m_impl->laRingCode = m_impl->mem.get(MemArea_P, 0x38) == 0x07df62 && m_impl->mem.get(MemArea_P, 0x39) == 0x075f68;
+}
+size_t KemperCore::outputLookahead() const { return m_impl->cfg.outputLookahead; }
+uint64_t KemperCore::lookaheadMismatches() const { return m_impl->laMismatches; }
+uint64_t KemperCore::lookaheadFallbacks() const { return m_impl->laFallbacks; }
 void KemperCore::setHooks(const KemperCoreHooks& h) { m_impl->hooks = h; }
 
 void KemperCore::armSpinSkip2() { m_impl->spinSkip2Armed = true; }
@@ -719,9 +872,28 @@ uint32_t KemperCore::getRemainingPeripheralsCycles() const {
 uint32_t KemperCore::getEsaiRemainingForSync(bool polarity) const {
     auto* p = static_cast<Peripherals56362*>(m_impl->dsp.getPeriph(0));
     if (polarity)
-        return p->getEsaiClock().getRemainingInstructionsForTransmitFrameSync<true>();
+        return p->getEsaiClock().getRemainingInstructionsUntil<true>(p->getEsai().getTransmitFrameSync() != 0);
     else
-        return p->getEsaiClock().getRemainingInstructionsForTransmitFrameSync<false>();
+        return p->getEsaiClock().getRemainingInstructionsUntil<false>(p->getEsai().getTransmitFrameSync() != 0);
+}
+
+void KemperCore::setProfilingIo(const int32_t* ret, int32_t* send) {
+    m_impl->retBuf = ret;
+    m_impl->sendBuf = send;
+}
+
+size_t KemperCore::readDspToArm(uint8_t* out, size_t max) {
+    auto& d = *m_impl;
+    constexpr uint32_t kRing = 0x3C000, kRingSize = 5000, kWritePtr = 0x23;
+    const uint32_t wp = d.mem.get(MemArea_X, kWritePtr);
+    if (wp < kRing || wp >= kRing + kRingSize) return 0;   // not set up yet (boot)
+    if (d.armReadPos == ~0u) d.armReadPos = wp;
+    size_t n = 0;
+    while (d.armReadPos != wp && n < max) {
+        out[n++] = (uint8_t)(d.mem.get(MemArea_X, d.armReadPos) >> 16);
+        d.armReadPos = d.armReadPos + 1 >= kRing + kRingSize ? kRing : d.armReadPos + 1;
+    }
+    return n;
 }
 
 void KemperCore::addJitVolatileP(uint32_t addr) {
@@ -747,9 +919,8 @@ void KemperCore::setNextRxSample(int32_t v24) { m_impl->nextRxSample = v24; }
 void KemperCore::setRxBuffer(const int32_t* buf, size_t n) {
     auto& d = *m_impl;
     d.rxBuf = buf;
+    d.rxLen = buf ? n : 0;      // past n the input is silence, see the RX callback
     d.rxPos = 0;
-    (void)n;   // no bounds check on the read side, same as renderBlock()'s own rxBuf usage --
-               // caller must supply at least as many samples as real frames it intends to render
 }
 
 void KemperCore::setTxCapture(int32_t* bufL, int32_t* bufR, size_t capacity) {

@@ -22,6 +22,8 @@ namespace dsp56k
 		testMiscInstructions();
 		testParallelInstructions();
 		testPeripheralSymbols();
+		testReservedAluEncodings();
+		testAccumulatorSourceEncodings();
 
 		std::cout << "Assembler tests: " << m_passCount << "/" << m_testCount << " passed";
 		if(m_failCount > 0)
@@ -80,6 +82,179 @@ namespace dsp56k
 		}
 
 		++m_passCount;
+	}
+
+	void AssemblerTest::expectAssembles(const char* _text, uint32_t _op)
+	{
+		++m_testCount;
+
+		Assembler assembler;
+		const auto result = assembler.assemble(_text);
+
+		if(!result.success() || result.wordCount != 1 || result.word[0] != _op)
+		{
+			++m_failCount;
+			std::cout << "FAIL: \"" << _text << "\" -> ";
+			if(result.success())
+				std::cout << "0x" << std::hex << result.word[0];
+			else
+				std::cout << "assemble error " << static_cast<int>(result.error);
+			std::cout << ", expected 0x" << std::hex << _op << std::dec << std::endl;
+			return;
+		}
+
+		++m_passCount;
+
+		// and the other direction: the disassembly must name the same instruction
+		roundTrip(_op);
+	}
+
+	void AssemblerTest::testAccumulatorSourceEncodings()
+	{
+		// TFR, CMP, CMPM and Tcc use JJJ=000 for "the other accumulator"; 001 is rnd/not/max/maxm.
+		// Expected words from the Freescale simulator (sim56300 6.3.2.6, asm + disassemble).
+		expectAssembles("tfr a,b", 0x200009);
+		expectAssembles("tfr b,a", 0x200001);
+		expectAssembles("cmpm a,b", 0x20000f);
+		expectAssembles("cmpm b,a", 0x200007);
+		expectAssembles("cmp a,b", 0x20000d);
+		expectAssembles("cmp b,a", 0x200005);
+		expectAssembles("teq a,b", 0x02a008);
+		expectAssembles("teq b,a", 0x02a000);
+		expectAssembles("teq b,a r0,r1", 0x03a001);
+		expectAssembles("tfr x0,a", 0x200041);
+
+		// ADD/SUB keep JJJ=001 for the other accumulator
+		expectAssembles("add a,b", 0x200018);
+		expectAssembles("sub b,a", 0x200014);
+
+		// the 56-bit X/Y sources are not legal for these
+		for(const auto* text : {"tfr x,a", "cmp y,b", "cmpm x,b", "teq x,a"})
+		{
+			++m_testCount;
+			Assembler assembler;
+			if(assembler.assemble(text).success())
+			{
+				++m_failCount;
+				std::cout << "FAIL: \"" << text << "\" assembled, expected an error" << std::endl;
+				continue;
+			}
+			++m_passCount;
+		}
+	}
+
+	void AssemblerTest::expectReserved(uint32_t _opA, uint32_t _opB)
+	{
+		++m_testCount;
+
+		Opcodes opcodes;
+		Disassembler disasm(opcodes);
+
+		Disassembler::Line line;
+		const auto wordCount = disasm.disassemble(line, _opA, _opB, 0, 0, 0);
+
+		// A reserved encoding must be refused outright. A zero return is what makes the
+		// caller emit a single dc word and resume decoding at _opA + 1, so an extension
+		// word belonging to the parallel move is released rather than swallowed.
+		if(wordCount != 0)
+		{
+			++m_failCount;
+			std::cout << "FAIL: reserved 0x" << std::hex << _opA;
+			if(_opB) std::cout << " 0x" << _opB;
+			std::cout << " decoded as \"" << Disassembler::formatLine(line, false)
+			          << "\" (" << std::dec << wordCount << " words), expected dc" << std::endl;
+			return;
+		}
+
+		// The classification surface must agree with the rendered text. These are the
+		// two instructions that carry a Table 12-13 JJJ field, so neither may claim it.
+		Instruction a = Invalid, b = Invalid;
+		opcodes.getInstructionTypes(_opA, a, b);
+
+		if(a == Add_SD || b == Add_SD || a == Sub_SD || b == Sub_SD)
+		{
+			++m_failCount;
+			std::cout << "FAIL: reserved 0x" << std::hex << _opA << std::dec
+			          << " renders as dc but still classifies as Add_SD/Sub_SD ("
+			          << static_cast<int>(a) << "," << static_cast<int>(b) << ")" << std::endl;
+			return;
+		}
+
+		// If an extension word was supplied, the refusal must not have consumed it: it
+		// belongs to the following address and has to decode there on its own. Asserting
+		// only that _opA returns zero does not establish that - the count and the
+		// independent decode are separate properties, and testing one and claiming the
+		// other is how a test comes to assert less than its comment says.
+		if(_opB)
+		{
+			Disassembler::Line next;
+			if(disasm.disassemble(next, _opB, 0, 0, 0, 0) == 0)
+			{
+				++m_failCount;
+				std::cout << "FAIL: reserved 0x" << std::hex << _opA
+				          << "'s extension word 0x" << _opB << std::dec
+				          << " does not decode independently at the next address" << std::endl;
+				return;
+			}
+		}
+
+		++m_passCount;
+	}
+
+	void AssemblerTest::expectDecodes(uint32_t _opA, uint32_t _opB)
+	{
+		++m_testCount;
+
+		Opcodes opcodes;
+		Disassembler disasm(opcodes);
+
+		Disassembler::Line line;
+		if(disasm.disassemble(line, _opA, _opB, 0, 0, 0) == 0)
+		{
+			++m_failCount;
+			std::cout << "FAIL: 0x" << std::hex << _opA;
+			if(_opB) std::cout << " 0x" << _opB;
+			std::cout << std::dec << " expected to decode, got dc" << std::endl;
+			return;
+		}
+
+		++m_passCount;
+	}
+
+	void AssemblerTest::testReservedAluEncodings()
+	{
+		// DSP56300 Family Manual Table 12-13 assigns the parallel-move ADD/SUB source
+		// field JJJ over 001..111. 000 is reserved and has no operand.
+		//
+		// Decoding it as if it were 001 is not merely a cosmetic mis-naming: the text it
+		// produced re-assembled to a DIFFERENT word. Motorola asm56300 6.3.15 turned the
+		// disassembly of 0x102a04 back into 0x102a14, with no errors reported - a silent
+		// round-trip corruption. These cases lock that shut.
+
+		// JJJ=000 with kkk=000: the ADD form.
+		expectReserved(0x200008);
+
+		// JJJ=000 with the two SUB forms.
+		expectReserved(0x200004);
+		expectReserved(0x20000c);
+
+		// The measured corruption case, with a full parallel move attached.
+		expectReserved(0x102a04);
+
+		// A reserved ALU whose parallel move carries an extension word. The extension
+		// must remain independently decodable at the following address rather than being
+		// consumed by the failed instruction.
+		expectReserved(0x16b408, 0x379823);
+
+		// Controls. Every legal neighbour must be unaffected - the first patch attempt at
+		// this fix broke five of six mnemonics because it was validated on two words
+		// instead of against the instruction inventory.
+		expectDecodes(0x200010);	// add b,a     - Table 12-13, JJJ=001
+		expectDecodes(0x3cfb1c);	// sub         - Table 12-13
+		expectDecodes(0x9c1c05);	// cmp         - Table 12-16, where JJJ=000 IS legal
+		expectDecodes(0xd37307);	// cmpm        - Table 12-16
+		expectDecodes(0x200001);	// tfr         - Table 12-16
+		expectDecodes(0x030000);	// Tcc         - Table 12-16
 	}
 
 	void AssemblerTest::testAluInstructions()
@@ -514,15 +689,16 @@ namespace dsp56k
 
 		// ifcc parallel
 		roundTrip(0x202a10);	// add b,a ifeq
-		roundTrip(0x203115);	// cmp b,a ifge.u (canonical JJJ=1)
-		roundTrip(0x20311d);	// cmp a,b ifge.u (canonical JJJ=1)
+		roundTrip(0x203105);	// cmp b,a ifge.u
+		roundTrip(0x20310d);	// cmp a,b ifge.u
+		roundTrip(0x203115);	// maxm a,b ifge.u
+		roundTrip(0x20311d);	// max a,b ifge.u
 
-		// tfr: JJJ=0 (0x200009) and JJJ=1 (0x200019) both mean "other accumulator",
-		// assembler canonically picks JJJ=1
-		roundTrip(0x200019);	// tfr a,b (JJJ=1, canonical)
+		roundTrip(0x200009);	// tfr a,b
+		roundTrip(0x200019);	// rnd b
 
-		// tcc/tne: JJJ values 0-1 mean "other accumulator" (same as JJJ=1)
-		// Assembler uses JJJ>=4 for non-accumulator sources
+		// tcc/tne: JJJ=000 is the other accumulator, 100-111 are x0/y0/x1/y1
+		roundTrip(0x022008);	// tne a,b (Tcc_S1D1, JJJ=0)
 		roundTrip(0x022801);	// tne r0,r1 (Tcc_S2D2)
 		roundTrip(0x022040);	// tne x0,a (Tcc_S1D1, JJJ=4)
 		roundTrip(0x022048);	// tne x0,b (Tcc_S1D1, JJJ=4)

@@ -1,0 +1,78 @@
+// KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
+// Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
+//
+// dsp_bench <segDir> <unpack-dir> <rig.kipr> [seconds] [block] [out.raw]: runs the plug-in's engine (RackEngine,
+// same settings as the plug-in) on a test tone and reports how fast it renders: the real-time ratio
+// (> 1 = faster than real time), the emulated MIPS, the DSP load and the idle-loop skips, i.e. what
+// the DSP Info page shows. Portable (also built for Windows) -- for checking the engine's speed on a
+// machine without a DAW in the way. out.raw: the main output, interleaved L/R int32, for comparing two builds
+// bit for bit (an optimisation must not change it). It also lists the blocks above 100 % with their start frame.
+#include "panel/RackEngine.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+using namespace kernamp;
+
+int main(int argc, char** argv) {
+  if (argc < 4) { fprintf(stderr, "usage: dsp_bench <segDir> <unpack-dir> <rig.kipr> [seconds=10] [block=512] [out.raw]\n"); return 2; }
+  const double seconds = argc > 4 ? atof(argv[4]) : 10.0;
+  const size_t block = argc > 5 ? (size_t)atoi(argv[5]) : 512;
+  RackEngine e;
+  RackSettings s;
+  s.segDir = argv[1];
+  s.fwDir = argv[2];
+  s.rigPath = argv[3];
+  e.Configure(s);
+  if (!e.HaveRig()) { fprintf(stderr, "rig not loaded: %s\n", e.Error().c_str()); return 1; }
+  using clk = std::chrono::steady_clock;
+  const auto t0 = clk::now();
+  e.BeginBlock(true);   // offline: warms synchronously
+  e.EndBlock();
+  const double warm = std::chrono::duration<double>(clk::now() - t0).count();
+  if (e.GetStatus() != RackEngine::kReady) { fprintf(stderr, "engine not ready (status %d) %s\n", e.GetStatus(), e.Error().c_str()); return 1; }
+  std::vector<int32_t> in(block), l(block), r(block);
+  FILE* raw = argc > 6 ? fopen(argv[6], "wb") : nullptr;
+  std::vector<size_t> overFrames;   // start frame of each block above 100 % after the first second
+  const size_t frames = (size_t)(seconds * 44100.0);
+  size_t done = 0, ph = 0;
+  double renderSec = 0, worstBlock = 0, worstLater = 0;   // worstLater: after the first second
+  size_t laterBlocks = 0, over50 = 0, over100 = 0;          // after the first second: blocks above 50 / 100 % of their time
+  while (done < frames) {
+    const size_t n = std::min(block, frames - done);
+    for (size_t i = 0; i < n; ++i) in[i] = (int32_t)(0.1 * 8388607.0 * std::sin(2 * M_PI * 110.0 * (double)(ph++) / 44100.0));
+    const auto b0 = clk::now();
+    KemperCore* core = e.BeginBlock(true);
+    if (core) core->renderBlock(in.data(), l.data(), r.data(), n);
+    e.EndBlock();
+    if (raw) for (size_t i = 0; i < n; ++i) { const int32_t lr[2] = {l[i], r[i]}; fwrite(lr, sizeof lr, 1, raw); }
+    const double dt = std::chrono::duration<double>(clk::now() - b0).count();
+    renderSec += dt;
+    worstBlock = std::max(worstBlock, dt / ((double)n / 44100.0));
+    if (done >= 44100) {
+      const double load = dt / ((double)n / 44100.0);
+      worstLater = std::max(worstLater, load);
+      ++laterBlocks;
+      over50 += load > 0.5;
+      over100 += load > 1.0;   // a dropout on a real-time thread
+      if (load > 1.0) overFrames.push_back(done);
+    }
+    done += n;
+  }
+  if (raw) fclose(raw);
+  const DspInfo d = e.GetDspInfo();
+  printf("warm-up %.2f s; %.1f s of audio in %.2f s: %.2fx real time (DSP load %.0f %%, worst block %.0f %%, after 1 s %.0f %%)\n",
+         warm, seconds, renderSec, seconds / renderSec, 100.0 * renderSec / seconds, 100.0 * worstBlock, 100.0 * worstLater);
+  printf("after 1 s: %zu blocks, %zu above 50 %%, %zu above 100 %% (dropouts)\n", laterBlocks, over50, over100);
+  if (!overFrames.empty()) {
+    printf("blocks above 100 %% start at frame:");
+    for (size_t f : overFrames) printf(" %zu", f);
+    printf("\n");
+  }
+  printf("emulated %.0f MIPS, %llu idle-loop skips, frames %llu, rig loaded at %llu\n", d.mips, (unsigned long long)d.spinSkips,
+         (unsigned long long)d.frames, (unsigned long long)d.rigLoadedFrame);
+  return 0;
+}
