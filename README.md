@@ -131,11 +131,8 @@ Your settings and imported data are kept in that configuration folder and shared
 
 You need CMake 3.15 or newer, a C++17 compiler (Apple clang, GCC 9+, Clang 10+ or MSVC 2019+), git and
 Python 3.
-Do not add `-ffast-math` or similar flags, because the emulation depends on bit-exact fixed-point arithmetic.
-One known exception is still open: the engine's release flags, inherited from upstream dsp56300
-(`engine/dsp56300/source/base.cmake`), include `-Ofast` on macOS and `/fp:fast` on Windows. They affect only
-floating-point code in the engine, and all bit-exact comparisons so far were made with them. Removing them is
-planned after a before / after check.
+Never build with `-ffast-math` or similar flags, because the emulation depends on bit-exact fixed-point
+arithmetic.
 
 ### Engine, examples and unit tests
 

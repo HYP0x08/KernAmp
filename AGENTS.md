@@ -226,6 +226,13 @@ cmake -S vst/KernAmp -B vst/KernAmp/build -G "Visual Studio 18 2026" -A x64 \
 cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
 ```
 
+- **引擎的 Release 选项不带 fast-math**（2026-12-07）：`engine/dsp56300/source/base.cmake` 原来沿用上游 dsp56300 的 `-Ofast`（macOS，
+  = `-O3 -ffast-math`）和 `/fp:fast`（MSVC / clang-cl），和硬性边界 3 矛盾，现在是 `-O3` / 不加 `/fp:fast`（只作用于 `dsp56kEmu` /
+  `dsp56kBase` / `asmjit` 所在目录）。引擎的浮点只有 MIPS 统计和只写进日志的时钟值。验证（macOS，arm64 和 x86_64（Rosetta）各一套
+  改前 / 改后构建）：`dsp_bench` 4 个音色（6505 #2、init、ENGL Morse Lead、SLO100 Rock，14.2.2，JIT，主输出 10 s）和 `profiling_probe`
+  `RAWALL=1 NOISEDB=-20`（14.2.1，crunch_cab_on / 6505_2，解释器和 JIT，8 个 TX slot 2 s）共 16 组输出**逐字节相同**，DSP→ARM 消息
+  日志也相同；机器码只有少数函数里的整数指令选择不同（x86_64 2 个函数，arm64 14 个）。Windows 的 `/fp:fast` 只做了 CI 编译和单元
+  测试，没有逐位对比。注意：`dsp_bench` 打印的 frames / rig loaded at 每次运行都会变（预热线程的时序），不能用来对比两个构建。
 - 构建目录用 `build/` 或 `cmake-build-*`（已 gitignore）。
 - macOS 上没有 `nproc`：用 `-j$(sysctl -n hw.ncpu)` 或直接 `-j`。
 - Windows 并行构建需 `-DCMAKE_SUPPRESS_REGENERATION=ON`，否则 MSBuild 重生成规则会竞争报 `MSB4018/MSB8066`。
@@ -782,10 +789,6 @@ Profiling 2.0 音色都能复现）。
 ## 文档与代码不一致处（已知）
 
 - `vst/KernAmp/config.h` 的 `PLUG_DOES_STATE_CHUNKS` 注释仍写 "v0: no params"，已过时（有主机参数，工程状态见上文"工程状态"）。
-- **引擎的 Release 编译选项和硬性边界 3 矛盾**（2026-12-07 发现）：`engine/dsp56300/source/base.cmake`（来自上游 dsp56300）在 macOS
-  上给 `dsp56kEmu` / `dsp56kBase` / `asmjit` 加 `-Ofast`（= `-O3 -ffast-math`），在 MSVC / clang-cl 上加 `/fp:fast`。只作用于引擎目录，
-  `KemperCore` 和插件不受影响。DSP 运算本身是整数，到目前为止所有逐位对比（JIT = 解释器等）都是在这套选项下做的。还没改：
-  去掉之前要确认输出逐位相同、速度不变。
 - `KemperCore.h` 头注释说 "No POSIX, no env-vars, no printf"，但 `KemperCore.cpp` 读取环境变量并有 `fprintf`。
 - 代码引用了不在仓库中的东西：`vst/gen_nrpn_table.py`、`dsp/lod/<fw>/*.u32`、内部开发 harness。
 
