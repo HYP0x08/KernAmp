@@ -532,17 +532,33 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   并在 LCD 上加 `~`。固件给的格式字符串只交给内置的小格式化器（只支持 %s / %f / %d / %%），不直接传给 printf。
   核对方法：`panel_probe <unpack-dir> --fmt <参数路径> <值>...`。
 
-## 打包
+## 打包与发布
 
-- 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**，放在 `build/dist/`：
-  `KernAmp-<日期>-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt）、`KernAmp-<日期>-Windows-x64.zip`
-  （KernAmp.vst3 + README.txt）。macOS 用 `-G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` 构建，Windows 用上面的
-  clang-cl 交叉编译；zip 用 `ditto -c -k`（保留 bundle 结构）。未签名，macOS 上可能要 `xattr -dr com.apple.quarantine`。
-  zip 不入库；是否对外发布二进制由所有者决定，代理不要自行上传。
+- 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
+- **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
+  构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
+  `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
+  `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
+  `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
+  Release（两个 zip + SHA256SUMS.txt；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
+  构建失败时 `.github/scripts/run-logged.sh` 把错误行写进 error annotation（不登录也能从 check-run API 读到）。
+- **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 的
+  `project()`、两个 Info.plist、`main.rc`；`--check [X.Y.Z]` 校验它们一致，CI 第一步用它核对 tag。2026-12-07 之前这几处是
+  0.1.0 / 1.0.0 / 0.0.1，现在统一为 0.1.0。
+- **macOS**：Xcode 生成器，`-DCMAKE_OSX_DEPLOYMENT_TARGET=10.15`（`std::filesystem` 要求 10.15；不设时 CMake 取构建机的系统版本，
+  2026-12-07 之前本机的产物都是 minos 26.2，旧系统加载不了），`-DIPLUG_DEPLOY_PLUGINS=OFF`。Info.plist 的 `LSMinimumSystemVersion`
+  也是 10.15。arm64 那一半最低总是 11.0（asmjit 的 `pthread_jit_write_protect_np` 警告只出现在 arm64，不影响 10.15）。CI 检查两个
+  bundle 都含两种架构、minos ≤ 11，再做 ad-hoc 签名（`codesign --force --deep -s -`）。没有 Developer ID 签名和公证，用户要
+  `xattr -dr com.apple.quarantine`。
+- **Windows**：VS 生成器 + `-T ClangCL`（VS 自带的 clang-cl，和交叉编译用的是同一种编译器；clang-cl 忽略引擎的 `/GL`），静态 CRT，
+  `-DCMAKE_SUPPRESS_REGENERATION=ON`。DLL 没有代码签名。
+- zip 里的 `README.txt` 是 `vst/dist/README.txt`（`@VERSION@` / `@COMMIT@` 由 CI 替换），写给最终用户。
+- **推 tag 就是公开发布二进制：代理推 tag 前必须先问所有者。** 本机仍可手动出包（上面的 Xcode universal 命令 + clang-cl 交叉编译，
+  `ditto -c -k`，放 `build/dist/`），zip 不入库，也不要自行上传。
 
 ## 测试 / 验证
 
-- 没有 CI。**引擎单元测试不需要固件**，改 `engine/` 后必须跑一遍：
+- CI 只跑不需要固件的测试（见"打包与发布"）。**引擎单元测试不需要固件**，改 `engine/` 后必须在本机跑一遍：
   ```bash
   cmake --build build/core --target dsp56kTestRunner -j
   ./build/core/dsp56300/source/dsp56kTestRunner/dsp56kTestRunner; echo $?   # 0 = 全部通过
@@ -762,6 +778,10 @@ Profiling 2.0 音色都能复现）。
 ## 文档与代码不一致处（已知）
 
 - `vst/KernAmp/config.h` 的 `PLUG_DOES_STATE_CHUNKS` 注释仍写 "v0: no params"，已过时（有主机参数，工程状态见上文"工程状态"）。
+- **引擎的 Release 编译选项和硬性边界 3 矛盾**（2026-12-07 发现）：`engine/dsp56300/source/base.cmake`（来自上游 dsp56300）在 macOS
+  上给 `dsp56kEmu` / `dsp56kBase` / `asmjit` 加 `-Ofast`（= `-O3 -ffast-math`），在 MSVC / clang-cl 上加 `/fp:fast`。只作用于引擎目录，
+  `KemperCore` 和插件不受影响。DSP 运算本身是整数，到目前为止所有逐位对比（JIT = 解释器等）都是在这套选项下做的。还没改：
+  去掉之前要确认输出逐位相同、速度不变。
 - `KemperCore.h` 头注释说 "No POSIX, no env-vars, no printf"，但 `KemperCore.cpp` 读取环境变量并有 `fprintf`。
 - 代码引用了不在仓库中的东西：`vst/gen_nrpn_table.py`、`dsp/lod/<fw>/*.u32`、内部开发 harness。
 

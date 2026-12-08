@@ -24,8 +24,8 @@ adds the following on top:
 ## Features
 
 - **The original DSP program on an emulated DSP56720.** The interpreter is the correctness reference. A JIT
-  (x86-64 and arm64, built on asmjit) makes it fast enough for real-time use. Fixed-point results stay
-  bit-exact: nothing is built with fast-math.
+  (x86-64 and arm64, built on asmjit) makes it fast enough for real-time use. The DSP's
+  fixed-point arithmetic is emulated with integer code, so its results are exact.
 - **Front panel.** A vector redraw of the Profiler Rack. The LCD pages, parameter names, value formats, effect
   types and LED colours come from your own update file, so the screens read like the device. It covers rig
   browsing (with the device's filter and sort lists), the module and soft knobs, TYPE, COPY / PASTE, LOCK,
@@ -70,7 +70,10 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
   track and the same output on both sides are the most useful contribution right now.
 - **Tested without a host or pedals:** several features have only been checked by the headless end-to-end
   tests: saving and reopening projects, real expression pedals and MIDI controllers, and the effect-button modes.
-- **Not supported:** Profiling 2.0 (MK2 native mode) does not run in the emulator.
+- **Not supported: making a profile with Profiling 2.0** (the MK2 "native" profiling process). Rigs that were
+  made with Profiling 2.0 load and play normally, and Classic Profiling works. When the Profiling 2.0 process is
+  started, the DSP program takes a different branch and then waits without sending a test signal. It probably
+  needs a message from the ARM side that is not known yet.
 - **CPU:** each instance is a full DSP emulation. On an Apple M4, one instance uses about 15% of a core, which is
   about 7× real time. The DSP Info page shows the live load.
 - **Latency:** the firmware adds 193 samples (4.4 ms) between input and main output, or 2.9 ms in Live mode.
@@ -79,7 +82,8 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
   - macOS (universal: arm64 + x86-64): VST3 and standalone app.
   - Windows x64: VST3.
   - Linux: the engine was first developed there. Current builds and the plug-in have not been tried.
-  - There are no binary releases. You build it yourself.
+  - Prebuilt zips for macOS and Windows are on the [Releases](https://github.com/HYP0x08/KernAmp/releases)
+    page. You can also build it yourself (see [Building](#building)).
 
 ## What you need
 
@@ -102,8 +106,10 @@ with `md5sum -c` (on macOS, compare against `md5 -r`).
 
 ## Getting started
 
-1. Build the plug-in (see [Building](#building)). On macOS the build installs `KernAmp.vst3` into
-   `~/Library/Audio/Plug-Ins/VST3/` and `KernAmp.app` into `~/Applications/`.
+1. Install the plug-in. Either download the zip for your platform from
+   [Releases](https://github.com/HYP0x08/KernAmp/releases) and follow the `README.txt` inside, or build it (see
+   [Building](#building)). On macOS the build installs `KernAmp.vst3` into `~/Library/Audio/Plug-Ins/VST3/` and
+   `KernAmp.app` into `~/Applications/`.
 2. Open KernAmp in your DAW, or start the standalone app. The status line reads *not configured*.
 3. Click **Import kaos.bin...** and choose your update file. KernAmp unpacks it next to its configuration file,
    writes the DSP segment files and exports the factory rigs:
@@ -123,8 +129,11 @@ Your settings and imported data are kept in that configuration folder and shared
 
 You need CMake 3.15 or newer, a C++17 compiler (Apple clang, GCC 9+, Clang 10+ or MSVC 2019+), git and
 Python 3.
-Never build with `-ffast-math` or similar flags, because the emulation depends on bit-exact fixed-point
-arithmetic.
+Do not add `-ffast-math` or similar flags, because the emulation depends on bit-exact fixed-point arithmetic.
+One known exception is still open: the engine's release flags, inherited from upstream dsp56300
+(`engine/dsp56300/source/base.cmake`), include `-Ofast` on macOS and `/fp:fast` on Windows. They affect only
+floating-point code in the engine, and all bit-exact comparisons so far were made with them. Removing them is
+planned after a before / after check.
 
 ### Engine, examples and unit tests
 
@@ -158,10 +167,14 @@ not part of this repository. It also applies the two small iPlug2 patches in `vs
 cmake -S vst/KernAmp -B build/vst -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/vst --target KernAmp-vst3 KernAmp-app
 
-# universal binary (arm64 + x86-64)
-cmake -S vst/KernAmp -B build/vst-universal -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+# universal binary (arm64 + x86-64) for macOS 10.15 and newer, as in the releases
+cmake -S vst/KernAmp -B build/vst-universal -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
 cmake --build build/vst-universal --config Release --target KernAmp-vst3 KernAmp-app
 ```
+
+Without `CMAKE_OSX_DEPLOYMENT_TARGET`, CMake builds for the macOS version you build on, and the result does not
+load on older systems.
 
 The builds are unsigned. If macOS quarantines a copy you moved from another machine, run
 `xattr -dr com.apple.quarantine KernAmp.vst3`.
@@ -197,6 +210,23 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 The plug-in's own tests are built with it. Tests marked "yes" take the `Segments` and firmware folders an import
 writes, plus a rig, as arguments, and each one prints its usage. Any change to the signal path needs more than a passing
 build: compare the output against the interpreter (`-int`), and against a real Profiler where possible.
+
+### Continuous integration and releases
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `master` and on pull
+requests. It builds the macOS universal and the Windows x64 plug-ins and runs the three tests that need no
+firmware: `dsp56kTestRunner` on both JIT backends, `resampler_test` and `rm_net_test`. It then packages one zip
+per platform. When you push a tag `vX.Y.Z`, it also publishes both zips as a GitHub release:
+
+```bash
+python3 tools/set_version.py 0.2.0   # writes the version into config.h, CMakeLists.txt, the Info.plists and main.rc
+# commit those files, then:
+git tag v0.2.0
+git push origin master v0.2.0
+```
+
+A tag with a suffix, such as `v0.2.0-beta.1`, is published as a pre-release. If the tag does not match the
+version in the files, the build stops.
 
 ## Command-line tools
 
