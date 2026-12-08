@@ -234,7 +234,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     auto click = [](std::function<void()> f) { return [f](IControl* c) { SplashClickActionFunc(c); f(); }; };
     pGraphics->AttachControl(new IVButtonControl(cell(0, 130), click([this] { OnLoadUiDataClicked(); }),
       "Import kaos.bin...", kStyle.WithShowLabel(true), true), kCtrlLoadUi);
-    // the user's own DSP segment files (the import does not produce them; README "What you need")
+    // the DSP segment folder: set by the import; this picks another one (e.g. when the import could not take them)
     pGraphics->AttachControl(new IVButtonControl(cell(136, 100), click([this] { OnChooseSegmentsClicked(); }),
       "Segments...", kStyle.WithShowLabel(true), true), kCtrlSegmentsBtn);
     float x = 242.f;
@@ -653,9 +653,9 @@ void KernAmp::OnLoadRigClicked()
 
 void KernAmp::OnLoadUiDataClicked()
 {
-  // One step from the user's own update file (kaos.bin): unpacked next to the config, factory rigs exported, the
-  // folders set; the engine re-warms. The DSP segment files are the user's own (README, "What you need"):
-  // without a usable segment folder, ask for one right away.
+  // One step from the user's own update file (kaos.bin): unpacked next to the config, DSP segments and factory rigs
+  // extracted, the folders set; the engine re-warms. If the update gave no segments and none are set yet, ask for
+  // a folder right away.
   IGraphics* g = GetUI();
   if (!g) return;
   WDL_String fileName, path;
@@ -710,9 +710,10 @@ void KernAmp::ImportKaos(const std::string& kaosPath)
   std::ifstream rigFile(mConfig.rigStream, std::ios::binary);
   if ((mConfig.rigStream.empty() || !rigFile) && !r.firstRig.empty()) mConfig.rigStream = r.firstRig;
   kernamp::SaveConfig(mConfig);
-  mImportNote = "Firmware " + r.version + " imported: " + std::to_string(r.rigs) + " factory rigs" +
+  mImportNote = "Firmware " + r.version + " imported: " + std::to_string(r.segments) + " DSP segments, " + std::to_string(r.rigs) + " factory rigs" +
                 (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2") +
-                (kernamp::CountSegmentFiles(mConfig.segDir) > 0 ? "" : ". Next: choose your DSP segment folder (Segments...)");
+                (kernamp::CountSegmentFiles(mConfig.segDir) > 0 ? ""
+                 : ". No DSP segments (" + r.segError + "): choose a segment folder (Segments...)");
   RequestRewarm();
   UpdateStatusText();
 }

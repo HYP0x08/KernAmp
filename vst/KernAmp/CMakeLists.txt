@@ -146,7 +146,7 @@ endif()
 
 # Update-file (kaos.bin) unpacker, used by the plugin's firmware import; kaos_probe compares it with
 # tools/kaos_unpack.py.
-add_library(kernamp_firmware STATIC update/KaosPackage.cpp update/FirmwareImport.cpp)
+add_library(kernamp_firmware STATIC update/KaosPackage.cpp update/FirmwareImport.cpp update/DspSegments.cpp)
 target_include_directories(kernamp_firmware PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(kernamp_firmware PUBLIC kernamp_panel)
 set_target_properties(kernamp_firmware PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

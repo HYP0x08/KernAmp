@@ -129,7 +129,7 @@ private:
   // BYOF/BYOR: prompts the user for the update file (kaos.bin) / a rig file, saves the
   // choice to KernAmpConfig, and re-configures the engine so the change takes effect. UI thread only.
   void OnLoadRigClicked();
-  void OnLoadUiDataClicked();    // "Import kaos.bin...": unpack, factory rigs (update/); asks for segments if none
+  void OnLoadUiDataClicked();    // "Import kaos.bin...": unpack, DSP segments, factory rigs (update/); asks if no segments
   void OnChooseSegmentsClicked(); // "Segments...": the folder with the user's own DSP segment files
   void UpdateLiveButton();
   void ToggleLiveMode();

@@ -21,8 +21,6 @@ Issues and pull requests on GitHub are the place for all of it.
 - **No Kemper data in the repository, issues or pull requests.** That means firmware, update files, DSP segment
   files, unpacked firmware resources, rigs, performances and recordings from the device. `.gitignore` blocks the
   usual file types; do not work around it, and do not embed such data or constants derived from it in code.
-- **Producing the DSP segment files is out of scope.** KernAmp works with segment files the user supplies. Pull
-  requests that derive them from an update file or a device will not be merged.
 - **Bit-exactness.** Do not build with `-ffast-math` or anything else that changes fixed-point results.
 - **Signal-path changes need evidence.** A passing build is not enough for anything that can change the sound.
   Say how you verified the change, for example:

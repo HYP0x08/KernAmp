@@ -9,8 +9,8 @@ by the firmware's own code. Around the emulated DSP, KernAmp takes over the jobs
 loading rigs, the front panel and MIDI. That makes your rigs playable in a DAW.
 
 > **Bring your own firmware.** This repository contains no Kemper firmware, DSP program, rigs or audio, and the
-> plug-in downloads none. To run it you need the update file for a Profiler OS and the matching DSP segment
-> files (see [What you need](#what-you-need)). KernAmp is not affiliated with or endorsed by Kemper.
+> plug-in downloads none. To run it you need the update file of a Profiler OS (see [What you need](#what-you-need)).
+> KernAmp is not affiliated with or endorsed by Kemper.
 
 KernAmp is a fork of [Zamphenom](https://github.com/andrezaiats/zamphenom) by Andre Zaiats. Zamphenom first
 connected the Profiler's DSP program to the [dsp56300](https://github.com/dsp56300/dsp56300) emulator. KernAmp
@@ -84,37 +84,36 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
 ## What you need
 
 1. **A Profiler update file.** This is the `kaos.bin` from an official Profiler OS update package. KernAmp's
-   import decodes and unpacks it. The plug-in uses it for the panel pages, parameter tables, factory rigs and
-   performances.
+   import decodes and unpacks it. From it the plug-in takes the DSP program (written as 18 segment files), the
+   panel pages, the parameter tables, the factory rigs and the performances.
 
    | OS | size (bytes) | md5 |
    |---|---|---|
    | 14.2.1.67566 | 27273556 | `cf0bb1fb0a0d188e8560ea305b4ebd37` |
    | 14.2.2.68644 | 27275516 | `337305b3e696b0ec5736510006c63f8d` |
 
-2. **The 18 DSP segment files** for that OS (`segNN_<P|X|Y>_<address>_<N>w.p24`, 3 bytes per word, big-endian).
-   They hold the DSP program and data that a Profiler loads into its DSP at boot. **KernAmp does not include
-   them and has no way to produce them.** You provide them yourself. For 14.2.1,
-   [`dsp_segments/1421/MANIFEST.md5`](dsp_segments/1421/MANIFEST.md5) lists the exact set. Check yours with
-   `md5sum -c` (on macOS, compare against `md5 -r`).
-
-3. **Rigs.** The factory rigs come out of the update file when you import it. Your own `.kipr` / `.krig` files
+2. **Rigs.** The factory rigs come out of the update file when you import it. Your own `.kipr` / `.krig` files
    load as well.
+
+The DSP segment files (`segNN_<P|X|Y>_<address>_<N>w.p24`, 3 bytes per word, big-endian) hold the program and
+data a Profiler loads into its DSP at boot. The import writes them to `Firmware/<version>/Segments/`. For 14.2.1,
+[`dsp_segments/1421/MANIFEST.md5`](dsp_segments/1421/MANIFEST.md5) lists the exact set, and you can check them
+with `md5sum -c` (on macOS, compare against `md5 -r`).
 
 ## Getting started
 
 1. Build the plug-in (see [Building](#building)). On macOS the build installs `KernAmp.vst3` into
    `~/Library/Audio/Plug-Ins/VST3/` and `KernAmp.app` into `~/Applications/`.
 2. Open KernAmp in your DAW, or start the standalone app. The status line reads *not configured*.
-3. Click **Import kaos.bin...** and choose your update file. KernAmp unpacks it next to its configuration file
-   and exports the factory rigs:
+3. Click **Import kaos.bin...** and choose your update file. KernAmp unpacks it next to its configuration file,
+   writes the DSP segment files and exports the factory rigs:
    - macOS: `~/Library/Application Support/KernAmp/`
    - Windows: `%APPDATA%\KernAmp\`
    - Linux: `~/.config/kernamp/`
-4. Pick the folder that holds your 18 DSP segment files. If no segment folder is set yet, the import asks for
-   one. It skips the question if the imported firmware folder already has a `Segments` folder with the files.
-   You can change the folder later with **Segments...**.
-5. The engine boots, which takes a few seconds, and the status line reads *ready*. Plug the guitar into input 1
+
+   If the segment files cannot be taken from the update (an OS version KernAmp does not know), the import asks
+   for a folder that holds them. **Segments...** changes the segment folder at any time.
+4. The engine boots, which takes a few seconds, and the status line reads *ready*. Plug the guitar into input 1
    and play. Choose rigs with the panel's rig browser, **Rig...** or **Rig Manager**.
 
 Your settings and imported data are kept in that configuration folder and shared by all instances. A
@@ -195,11 +194,14 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 | `profile_e2e` | yes | Classic Profiling through a simulated amp loop |
 | `dsp_bench` | yes | real-time performance of one engine |
 
-The plug-in's own tests are built with it. Tests marked "yes" take your segment folder, unpacked firmware and
-a rig as arguments, and each one prints its usage. Any change to the signal path needs more than a passing
+The plug-in's own tests are built with it. Tests marked "yes" take the `Segments` and firmware folders an import
+writes, plus a rig, as arguments, and each one prints its usage. Any change to the signal path needs more than a passing
 build: compare the output against the interpreter (`-int`), and against a real Profiler where possible.
 
 ## Command-line tools
+
+**`kaos_probe --import <kaos.bin> <dir>`** (built with the plug-in) does what the plug-in's import does, without
+the plug-in. It writes `<dir>/Firmware/<version>/` with the unpacked firmware, `Segments/` and `Rigs/`.
 
 **`kernamp_render`** boots the engine, loads a rig stream, renders a WAV and writes one WAV per TDM output
 slot. Slots 2 and 3 are the main stereo output; slot 0 is the dry DirectOutput.

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "FirmwareImport.h"
 
+#include "DspSegments.h"
 #include "KaosPackage.h"
 #include "panel/Kipr.h"
 #include "panel/MiniSqlite.h"
@@ -51,10 +52,18 @@ bool ImportUpdate(const std::string& kaosPath, const std::string& baseDir, Impor
   r.fwDir = baseDir + "/Firmware/" + r.version;
   if (!WriteComponents(comps, r.fwDir, err)) return false;
 
-  // DSP segment files: KernAmp does not produce them, the user supplies them. Use <fwDir>/Segments if the user
-  // keeps theirs there
+  // DSP program: CPUV2/profiler.bin -> <fwDir>/Segments. If that fails, a Segments folder the user filled is used.
   {
     const std::string dir = r.fwDir + "/Segments";
+    MakeDirs(dir);
+    r.segError = "this update has no Profiler MK1/MK2 (CPUV2) program";
+    for (const auto& c : comps)
+      if (c.name == "CPUV2/profiler.bin") {
+        int n = 0;
+        r.segError.clear();
+        if (!ExtractDspSegments(c.data, dir, n, r.segError) && r.segError.empty())
+          r.segError = "no DSP program found in CPUV2/profiler.bin";
+      }
     r.segments = CountSegmentFiles(dir);
     if (r.segments > 0) r.segDir = dir;
   }

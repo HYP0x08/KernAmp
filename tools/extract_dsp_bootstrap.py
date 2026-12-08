@@ -9,11 +9,10 @@ plain, uncompressed data inside the ARM binary at fixed file offsets and can be 
 directly -- no ARM code execution needed.
 
 IMPORTANT SCOPE NOTE: this gives you the two boot-stage loaders only. It does NOT give you
-the DSP engine program itself (the amp/effects code that actually processes audio) -- that
-is transmitted to the DSP by the ARM firmware at runtime and is not stored anywhere in the
-image as a plain, directly-readable block. KernAmp does not include a way to derive it from
-a firmware update file; see dsp_segments/1421/MANIFEST.md5 for the list of DSP segment files
-(name + hash) the engine actually needs, which you must obtain and verify yourself.
+the DSP engine program itself (the amp/effects code that actually processes audio). The
+plug-in's update-file import writes that as the 18 segment files the engine boots from
+(vst/KernAmp/update/DspSegments.cpp; `kaos_probe --import` without the plug-in);
+dsp_segments/1421/MANIFEST.md5 lists them (name + hash) for 14.2.1.
 
 Usage:
     python3 extract_dsp_bootstrap.py <profiler.bin> [output_dir]

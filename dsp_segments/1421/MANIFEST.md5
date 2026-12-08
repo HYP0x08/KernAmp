@@ -1,12 +1,10 @@
 # DSP segment manifest -- firmware 14.2.1
 #
-# This is a verification list, not a download: KernAmp does not ship these files or a tool
-# to generate them from a Kemper firmware update file. It exists so that, however you obtain
-# a set of DSP56720 P/X/Y memory segments for firmware 14.2.1, you can confirm you have the
-# exact, complete set the engine expects before trying to run it.
+# This is a verification list, not a download: KernAmp does not ship these files. The plug-in's
+# "Import kaos.bin..." (or `kaos_probe --import`) writes them from your own 14.2.1 update file to
+# Firmware/14.2.1/Segments; this list confirms you have the exact, complete set the engine expects.
 #
-# Format matches `md5sum -c`: `<md5>  <filename>`. Place all 18 files in this directory (or
-# point the engine at wherever you put them) and run:
+# Format matches `md5sum -c`: `<md5>  <filename>`. In the folder with the 18 files run:
 #     md5sum -c MANIFEST.md5
 #
 4072bd66a47fe62459ed82b4c49e449e  seg00_P_000100_196w.p24

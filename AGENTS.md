@@ -22,10 +22,11 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 
 1. **BYOF / BYOR**：仓库不得包含任何 Kemper 固件、DSP 段文件（`.p24`）、音色（`.kipr/.krig`）、
    rig stream（`.stream`）、音频采样。`.gitignore` 已拦截，别绕过，也别在代码里内嵌这些数据或其常量。
-2. **仓库是公开的，不提供推导 DSP 段文件的方法**（2026-12-07，所有者决定）：段文件由用户自己提供（插件的 "Segments..."
-   按钮 / 导入后询问），仓库里不得出现从更新包或设备推导 18 个段文件的代码、脚本、步骤说明或其中的偏移 / 常量，PR 也不接受
-   （和上游 Zamphenom 的立场一致）；同样不接受修改第三方程序（如 Rig Manager）的补丁工具。维护者本机的 `research/` 和其他
-   未跟踪的本机文件不在仓库里：**提交前看 `git status`，只提交自己改的文件，不要 `git add -A` / `git add -f` 把本机文件带进来**。
+2. **仓库是公开的；导入 kaos.bin 时从用户自己的更新包推导 18 个 DSP 段文件**（`update/DspSegments`，所有者 2026-12-07 决定
+   公开这一步：用户只需要 kaos.bin）。这是有意识的取舍：上游 Zamphenom 出于法律风险刻意没做这一步（kaos.bin 谁都能从官网下载，
+   有了它不需要拥有设备也能运行固件），风险由所有者承担。代码只解析用户提供的更新包，**不得内嵌固件内容或由它算出的数据**。
+   不接受修改第三方程序（如 Rig Manager）的补丁工具。维护者本机的 `research/` 和其他未跟踪的本机文件不在仓库里：
+   **提交前看 `git status`，只提交自己改的文件，不要 `git add -A` / `git add -f` 把本机文件带进来**。
    ROM 类数据（固件、段文件、解包内容、音色、演出、音频）在任何情况下都不入库（`.gitignore` 已拦截）。
 3. **禁止 `-ffast-math`** 及任何破坏定点位精确（bit-exact）的编译选项/改动。
 4. 动到信号通路的改动，必须说明如何验证（与真机 A/B、听感测试等），"能编译"不够。
@@ -462,7 +463,8 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   模拟重开工程（残差 −88 dB）；`SerializeState` / `UnserializeState` 本身只做了编译，还没在宿主里实际保存 / 重开过。
 - 底栏（2026-11-19；2026-12-07 加回 Segments...）：Import kaos.bin... / Segments... / Rig... / Rig Manager / DSP Info / Size... / Live
   + 状态行（引擎状态、`OS <版本> <机型>`、DSP 负载和 MIPS、跟随宿主时的速度；没配置时提示下一步该点哪个按钮）。NRPN 调试发送器已去掉。
-  "Segments..." 选用户自己的段文件目录（`KernAmp::SetSegmentFolder`：目录里要有 `seg*.p24`，否则不改；界面测试命令 `segments <dir>`）。
+  "Segments..." 换一个段文件目录（导入时取不到段文件才需要；`KernAmp::SetSegmentFolder`：目录里要有 `seg*.p24`，否则不改；
+  界面测试命令 `segments <dir>`）。
   底栏按钮的动作要经
   `SplashClickActionFunc`：`IVButtonControl` 从按下到点击动画结束一直显示"按下"，自定义动作不启动动画就会一直是橙色。
 - DSP Info 页（底栏按钮）：固件版本、DSP 构建日期（X/Versions.xml）、段文件 MD5、引擎设置、实时帧数 / MIPS / DSP 负载 / 寄存器。
@@ -478,8 +480,10 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   `kaos_unpack.py` 现在把重名组件存成 `<名字>.2`，以前的解包会被后一个覆盖，需要重新解包。
 - 一步导入（`update/`）：底栏 "Import kaos.bin..." 解密拆包用户自己的更新包（`KaosPackage`，`tools/kaos_unpack.py` 的 C++ 移植，
   两版输出逐文件相同，`kaos_probe` 可对比），写到配置文件旁的 `Firmware/<版本>/`，再把 `F/factory.db` 的 363 个出厂音色导出成
-  `.kipr`（`Rigs/`），设好 fwDir 和起始音色。段文件不从更新包推导（硬性边界第 2 条）：导入后的固件目录里已经有放好段文件的
-  `Segments/` 就用它，否则（且还没有可用的 segDir）`OnLoadUiDataClicked` 接着弹出目录选择。`kaos_probe --import` 打印找到的段文件数。
+  `.kipr`（`Rigs/`），从 `CPUV2/profiler.bin` 提取 18 个 DSP 段文件（`Segments/`，`update/DspSegments`：解析 ARM 映像里给 DSP 的
+  加载记录，入口必须是 P:$802），设好 segDir / fwDir 和起始音色。提取失败（未知版本）时，`Segments/` 里用户放好的文件照样用；
+  都没有且还没有可用的 segDir 时，`OnLoadUiDataClicked` 接着弹出目录选择。`kaos_probe --import` 做同样的事（不需要插件）。
+  2026-12-07 核对：14.2.1 提取结果与 `dsp_segments/1421/MANIFEST.md5` 18 个全部一致；14.2.2 与之前的段文件逐字节相同。
   注意 `.gitignore` 忽略所有名为 `firmware/` 的目录，代码目录不要用这个名字。
 - Windows 字体：iPlug2 在 Windows 上找字体资源时会去掉名字首尾各一个字符（rc.exe 把引号存进资源名），llvm-rc 不存引号，
   交叉编译版因此找不到 Roboto、除 LCD 外没有文字。现在 Roboto 也编进二进制，资源加载失败时从内存加载。
@@ -545,7 +549,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   ```
   包含 Assembler / JIT / Interpreter / JIT Optimizer 四组测试，遇到第一个失败就退出。JIT 测试只覆盖本机
   架构，在 Apple Silicon 上可以 `-DCMAKE_OSX_ARCHITECTURES=x86_64` 交叉编译，再用 `arch -x86_64` 跑 x64 那一套。
-- 端到端运行（`kernamp_render`、`kernamp_smoke`）**需要用户自己的 14.2.1 段文件和 rig stream**，
+- 端到端运行（`kernamp_render`、`kernamp_smoke`）**需要段文件（`kaos_probe --import <kaos.bin> <目录>` 从更新包生成）和 rig stream**，
   代理环境通常没有。没有这些数据时只能做编译检查，并如实说明未做运行验证。
 - `rack_e2e` 只循环输入 WAV 的**第一秒**：仓库根目录的 `Guitar DI L.wav` 第一秒是数字静音，直接用会有 12 项"输出变化"检查失败
   （输出 −132 dBFS）。先截掉第一秒（从 1 s 开始取几秒）再用。
