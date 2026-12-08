@@ -233,6 +233,10 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   `RAWALL=1 NOISEDB=-20`（14.2.1，crunch_cab_on / 6505_2，解释器和 JIT，8 个 TX slot 2 s）共 16 组输出**逐字节相同**，DSP→ARM 消息
   日志也相同；机器码只有少数函数里的整数指令选择不同（x86_64 2 个函数，arm64 14 个）。Windows 的 `/fp:fast` 只做了 CI 编译和单元
   测试，没有逐位对比。注意：`dsp_bench` 打印的 frames / rig loaded at 每次运行都会变（预热线程的时序），不能用来对比两个构建。
+  **CI 检查**：`.github/scripts/check-no-fast-math.sh <构建目录>` 在 configure 之后、编译之前读生成的工程文件（Ninja / Makefile / Xcode /
+  VS），发现 fast-math 选项就失败；两个平台的 CI 都跑。Xcode 生成器会把 `-Ofast` 改写成 `GCC_OPTIMIZATION_LEVEL = fast`（工程里不再有
+  `-Ofast` 字样），VS 把 `/fp:fast` 写成 `<FloatingPointModel>Fast`，脚本都认。和上游同步引擎时如果把这些选项带回来，CI 会挡住。
+  VST3 SDK 的 `SMTG_PlatformToolset.cmake` 也会加 `-ffast-math` / `/fp:fast`，但只在 SDK 自己的 CMake 里用，插件的构建不调用它。
 - 构建目录用 `build/` 或 `cmake-build-*`（已 gitignore）。
 - macOS 上没有 `nproc`：用 `-j$(sysctl -n hw.ncpu)` 或直接 `-j`。
 - Windows 并行构建需 `-DCMAKE_SUPPRESS_REGENERATION=ON`，否则 MSBuild 重生成规则会竞争报 `MSB4018/MSB8066`。
@@ -547,7 +551,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
-  构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
+  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
   `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
   `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
   `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub

@@ -68,6 +68,10 @@ jobs:
           -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
           -DIPLUG_DEPLOY_PLUGINS=OFF
 
+      - name: "Check: no fast-math flags"
+        # AGENTS.md hard boundary 3; reads the generated project files of every target, the engine's included
+        run: bash .github/scripts/check-no-fast-math.sh build/vst
+
       - name: Build
         run: >
           bash .github/scripts/run-logged.sh "macOS build"
@@ -170,6 +174,10 @@ jobs:
           -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           -DCMAKE_SUPPRESS_REGENERATION=ON
           -DIPLUG_DEPLOY_PLUGINS=OFF
+
+      - name: "Check: no fast-math flags"
+        # AGENTS.md hard boundary 3; reads the generated project files of every target, the engine's included
+        run: bash .github/scripts/check-no-fast-math.sh build/vst
 
       - name: Build
         run: >

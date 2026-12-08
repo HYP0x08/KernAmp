@@ -215,7 +215,8 @@ build: compare the output against the interpreter (`-int`), and against a real P
 [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `master` and on pull
 requests. It builds the macOS universal and the Windows x64 plug-ins and runs the three tests that need no
 firmware: `dsp56kTestRunner` on both JIT backends, `resampler_test` and `rm_net_test`. It then packages one zip
-per platform. When you push a tag `vX.Y.Z`, it also publishes both zips as a GitHub release:
+per platform. Before building, it fails if the generated project files contain any fast-math flag
+([`.github/scripts/check-no-fast-math.sh`](.github/scripts/check-no-fast-math.sh)). When you push a tag `vX.Y.Z`, it also publishes both zips as a GitHub release:
 
 ```bash
 python3 tools/set_version.py 0.2.0   # writes the version into config.h, CMakeLists.txt, the Info.plists and main.rc
