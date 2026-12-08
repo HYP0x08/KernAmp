@@ -241,17 +241,26 @@ jobs:
       TAG: ${{ github.ref_name }}
       PACKAGE: ${{ needs.version.outputs.package }}
     steps:
+      # skip-decompress: the artifacts are the zips themselves (upload-artifact archive: false); without it the
+      # action unpacks every file it recognises as a zip.
       - uses: actions/download-artifact@v8
         with:
           pattern: KernAmp-*
           merge-multiple: true
+          skip-decompress: true
           path: dist
 
       - name: Collect the zips and write the notes
         run: |
           set -euo pipefail
           ls -la dist
-          for f in dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip; do test -f "$f"; done
+          for f in dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip; do
+            if [ ! -f "$f" ]; then
+              echo "::error title=Missing package::$f not found. dist/ holds:%0A$(find dist -maxdepth 3 | head -n 40 | sed 's/$/%0A/' | tr -d '\n')"
+              exit 1
+            fi
+            unzip -tq "$f"
+          done
           (cd dist && sha256sum KernAmp-*.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
           cat > notes.md <<EOF
