@@ -1,7 +1,7 @@
 #define PLUG_NAME "KernAmp"
 #define PLUG_MFR "KernAmp"
-#define PLUG_VERSION_HEX 0x00000100
-#define PLUG_VERSION_STR "0.1.0"
+#define PLUG_VERSION_HEX 0x00000101
+#define PLUG_VERSION_STR "0.1.1"
 // New IDs for KernAmp (2026-12-07): the fork must not share the VST3 class ID ('Zmpr' 'Zmp0') with upstream Zamphenom,
 // so both can be installed side by side. Projects saved with a Zamphenom instance do not open it as KernAmp.
 #define PLUG_UNIQUE_ID 'KAmp'
