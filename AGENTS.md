@@ -304,7 +304,11 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
     （约 43 s 音频，arm64 约 8.5 s），状态码 7、4 个 blob、存成新音色再加载，两个 profile 的频响差：5 kHz −2.6 dB、10 kHz −5.9 dB
     （理论 −3.0 / −7.0），2.5 kHz 以下 ±0.5 dB。**没有接过真实音箱**：真机 Send / Return 的模拟电平、HAL 增益请求（16324 等，
     目前只记录不执行）、Refine 的实际效果都没验证。Return 不能削波（固件报码 3）。
-  - Profiling 2.0（MK2 native mode）在模拟器里不动（DSP 静音等待），不提供。私有研究记录在 `research/profiling_mode.md`。
+  - Profiling 2.0（MK2 native mode）不提供（2026-12-07 查明原因）：它不在设备里算。Rig Manager 在电脑上经 MK2 的 USB 音频
+    （"Native Audio Mode"）放测试信号、录 Return、计算 profile，再把结果（Rev4 blob 和参数）发给设备；USB 编辑器断开时 ARM 中止它。
+    DSP 收到 16079 = 1 + Start 后不启动自己的测量状态机（P:$51DDC，X:$4F1E7 保持空闲），只把输出级改成干净的 ×2 透传（X:$7EC，
+    P:$18B8），Send（TX slot0）的源换掉：实测 ESAI0 所有输入 slot 都给噪声时 Send 为 −300 dB。所以模拟器里它静音是正确的，缺的是
+    电脑端那一半。私有研究记录在 `research/profiling_mode.md` §6.1。
 - **SYSTEM / QUICK 键**（2026-11-19）：设备上这两个页面编在 ARM 程序里（ProfilerGUI*.xml 不在更新包），所以由 `FirmwareUi::addPanelViews`
   用固件已有的参数拼出两个页面（标签是我们写的，范围 / 显示规则 / 值列表仍取固件，只列出当前 ProfMIDI 里有的参数）：
   SYSTEM = 影响声音的全局设置（Master Tune、Space、Pure Cabinet、各输出音量、Tuner Mute……，3 页），QUICK = 跨模块的常用音色参数

@@ -71,9 +71,11 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
 - **Tested without a host or pedals:** several features have only been checked by the headless end-to-end
   tests: saving and reopening projects, real expression pedals and MIDI controllers, and the effect-button modes.
 - **Not supported: making a profile with Profiling 2.0** (the MK2 "native" profiling process). Rigs that were
-  made with Profiling 2.0 load and play normally, and Classic Profiling works. When the Profiling 2.0 process is
-  started, the DSP program takes a different branch and then waits without sending a test signal. It probably
-  needs a message from the ARM side that is not known yet.
+  made with Profiling 2.0 load and play normally, and Classic Profiling works. Profiling 2.0 is not computed in
+  the Profiler. Rig Manager does it on the computer: it plays the test signals through the Profiler's USB audio,
+  records the return, calculates the profile and sends the result to the device. In this mode the Profiler's DSP
+  only passes the audio through, so without Rig Manager on the other end it stays silent. KernAmp cannot stand in
+  for Rig Manager's part.
 - **CPU:** each instance is a full DSP emulation. On an Apple M4, one instance uses about 15% of a core, which is
   about 7× real time. The DSP Info page shows the live load.
 - **Latency:** the firmware adds 193 samples (4.4 ms) between input and main output, or 2.9 ms in Live mode.
