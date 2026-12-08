@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>KernAmp</string>
 	<key>CFBundleGetInfoString</key>
-	<string>KernAmp v1.0.0 Copyright 2026 Zamphenom and KernAmp contributors</string>
+	<string>KernAmp v0.1.0 Copyright 2026 Andre Zaiats, KernAmp contributors</string>
 	<key>CFBundleIconFile</key>
 	<string>KernAmp.icns</string>
 	<key>CFBundleIdentifier</key>
@@ -19,17 +19,17 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>0.1.0</string>
 	<key>CFBundleSignature</key>
 	<string>Ipef</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.0</string>
+	<string>0.1.0</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>10.13.0</string>
+	<string>10.15.0</string>
 	<key>NSMainNibFile</key>
 	<string>KernAmp-macOS-MainMenu</string>
 	<key>NSMicrophoneUsageDescription</key>

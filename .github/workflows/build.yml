@@ -1,0 +1,285 @@
+# Build KernAmp for macOS (universal VST3 + app) and Windows x64 (VST3), run the tests that need no firmware,
+# and package one zip per platform. Pushing a tag vX.Y.Z (or vX.Y.Z-something, a pre-release) also publishes
+# both zips as a GitHub release; the tag must match tools/set_version.py --check.
+#
+# No firmware, segment files or rigs are used or produced here: the end-to-end tests that need them
+# (rack_e2e, kernamp_render, ...) stay local (AGENTS.md "测试 / 验证").
+name: Build
+
+on:
+  push:
+    branches: [master, 'ci/**']
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      package: ${{ steps.v.outputs.package }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version and name the package
+        id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            # v0.2.0-beta.1: the files say 0.2.0, the package is 0.2.0-beta.1
+            version="$(python3 tools/set_version.py --check "${tag%%-*}")"
+            package="$tag"
+          else
+            version="$(python3 tools/set_version.py --check)"
+            package="${version}-${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+          echo "KernAmp $version, package $package" >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: macOS (universal)
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      PACKAGE: KernAmp-${{ needs.version.outputs.package }}-macOS-universal
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch iPlug2 and the VST3 SDK
+        run: ./vst/bootstrap.sh
+
+      # 10.15: std::filesystem. The arm64 slice starts at macOS 11 regardless.
+      - name: Configure
+        run: >
+          cmake -S vst/KernAmp -B build/vst -G Xcode
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+          -DIPLUG_DEPLOY_PLUGINS=OFF
+
+      - name: Build
+        run: >
+          bash .github/scripts/run-logged.sh "macOS build"
+          cmake --build build/vst --config Release
+          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          -- -quiet
+
+      - name: Engine unit tests (arm64 JIT)
+        run: |
+          runner="$(find build/vst -type f -perm -u+x -name dsp56kTestRunner -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+          echo "$runner: $(lipo -archs "$runner")"
+          bash .github/scripts/run-logged.sh "dsp56kTestRunner arm64" arch -arm64 "$runner"
+
+      - name: Engine unit tests (x86-64 JIT, Rosetta)
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::warning title=x86-64 tests skipped::Rosetta is not available on this runner"
+            exit 0
+          fi
+          runner="$(find build/vst -type f -perm -u+x -name dsp56kTestRunner -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+          bash .github/scripts/run-logged.sh "dsp56kTestRunner x86_64" arch -x86_64 "$runner"
+
+      - name: Resampler and Rig Manager protocol tests
+        run: |
+          for t in resampler_test rm_net_test; do
+            exe="$(find build/vst -type f -perm -u+x -name "$t" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+            bash .github/scripts/run-logged.sh "$t" "$exe"
+          done
+
+      - name: Check and sign the bundles
+        run: |
+          set -euo pipefail
+          vst="$(find build/vst/out -maxdepth 2 -type d -name KernAmp.vst3 | head -n 1)"
+          app="$(find build/vst/out -maxdepth 2 -type d -name KernAmp.app | head -n 1)"
+          test -n "$vst" && test -n "$app"
+          for b in "$vst" "$app"; do
+            exe="$b/Contents/MacOS/KernAmp"
+            archs="$(lipo -archs "$exe")"
+            echo "$exe: $archs"
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || { echo "::error::$exe is not universal ($archs)"; exit 1; }
+            vtool -show-build "$exe" | grep -E 'architecture|minos'
+            # a missing or wrong deployment target shows up as the runner's own macOS version
+            for v in $(vtool -show-build "$exe" | awk '/minos/ {print $2}'); do
+              [ "${v%%.*}" -le 11 ] || { echo "::error::$exe needs macOS $v"; exit 1; }
+            done
+          done
+          # not a Developer ID signature: an ad-hoc one, so the bundles are consistently signed
+          codesign --force --deep --sign - "$vst" "$app"
+          codesign --verify --deep --strict --verbose=2 "$vst" "$app"
+          echo "VST3_BUNDLE=$vst" >> "$GITHUB_ENV"
+          echo "APP_BUNDLE=$app" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          stage="dist/stage"
+          mkdir -p "$stage"
+          ditto "$VST3_BUNDLE" "$stage/KernAmp.vst3"
+          ditto "$APP_BUNDLE" "$stage/KernAmp.app"
+          sed -e "s|@VERSION@|${{ needs.version.outputs.package }}|" -e "s|@COMMIT@|$GITHUB_SHA|" vst/dist/README.txt > "$stage/README.txt"
+          cp LICENSE "$stage/LICENSE.txt"
+          ditto -c -k --norsrc --noextattr "$stage" "dist/$PACKAGE.zip"
+          unzip -l "dist/$PACKAGE.zip" | tail -n 3
+          shasum -a 256 "dist/$PACKAGE.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.PACKAGE }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Windows x64
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE: KernAmp-${{ needs.version.outputs.package }}-Windows-x64
+    steps:
+      # before the checkout: the sources and iPlug2's patches are LF; keep them so
+      - name: Configure git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v7
+
+      - name: Fetch iPlug2 and the VST3 SDK
+        run: bash vst/bootstrap.sh
+
+      # clang-cl (Visual Studio's LLVM toolset): the compiler the Windows build has been made with so far
+      # (AGENTS.md: the clang-cl cross build). Static CRT, as in the Visual Studio build.
+      - name: Configure
+        run: >
+          cmake -S vst/KernAmp -B build/vst -A x64 -T ClangCL
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          -DCMAKE_SUPPRESS_REGENERATION=ON
+          -DIPLUG_DEPLOY_PLUGINS=OFF
+
+      - name: Build
+        run: >
+          bash .github/scripts/run-logged.sh "Windows build"
+          cmake --build build/vst --config Release
+          --target KernAmp-vst3 dsp56kTestRunner resampler_test rm_net_test
+          -- -m -v:m -nologo
+
+      - name: Engine unit tests (x86-64 JIT)
+        run: |
+          runner="$(find build/vst -type f -name dsp56kTestRunner.exe -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+          bash .github/scripts/run-logged.sh "dsp56kTestRunner Windows" "$runner"
+
+      - name: Resampler and Rig Manager protocol tests
+        run: |
+          for t in resampler_test rm_net_test; do
+            exe="$(find build/vst -type f -name "$t.exe" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+            bash .github/scripts/run-logged.sh "$t" "$exe"
+          done
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          vst="build/vst/out/KernAmp.vst3"
+          dll="$vst/Contents/x86_64-win/KernAmp.vst3"
+          test -f "$dll"
+          ls -la "$vst/Contents" "$vst/Contents/x86_64-win"
+          # static CRT (nothing to install next to the DLL) and the VST3 entry point
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          dumpbin="$("$vswhere" -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | head -n 1 | tr -d '\r')"
+          dumpbin="$(cygpath -u "$dumpbin")"
+          "$dumpbin" -nologo -dependents "$dll" | tee deps.txt
+          if grep -i -E 'vcruntime|msvcp|ucrtbase|api-ms-win-crt' deps.txt; then
+            echo "::error::$dll needs the Visual C++ runtime (expected the static CRT)"
+            exit 1
+          fi
+          "$dumpbin" -nologo -exports "$dll" | grep -q GetPluginFactory || { echo "::error::$dll does not export GetPluginFactory"; exit 1; }
+          rm -f deps.txt
+          stage="dist/stage"
+          mkdir -p "$stage"
+          cp -R "$vst" "$stage/KernAmp.vst3"
+          sed -e "s|@VERSION@|${{ needs.version.outputs.package }}|" -e "s|@COMMIT@|$GITHUB_SHA|" vst/dist/README.txt > "$stage/README.txt"
+          cp LICENSE "$stage/LICENSE.txt"
+          # CRLF for Notepad
+          sed -i 's/$/\r/' "$stage/README.txt" "$stage/LICENSE.txt"
+          (cd "$stage" && 7z a -tzip -mx=9 "../$PACKAGE.zip" KernAmp.vst3 README.txt LICENSE.txt)
+          7z l "dist/$PACKAGE.zip" | tail -n 3
+          sha256sum "dist/$PACKAGE.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.PACKAGE }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  # On a ci/** branch this job runs as a dry run: it collects the zips and writes the notes, but publishes
+  # nothing. Only a tag vX.Y.Z publishes.
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/ci/')
+    needs: [version, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      PACKAGE: ${{ needs.version.outputs.package }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: KernAmp-*
+          merge-multiple: true
+          path: dist
+
+      - name: Collect the zips and write the notes
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for f in dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip; do test -f "$f"; done
+          (cd dist && sha256sum KernAmp-*.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+          cat > notes.md <<EOF
+          **Bring your own firmware.** These builds contain no Kemper firmware, DSP program, rigs or audio. You need the \`kaos.bin\` update file of Profiler OS 14.2.1 or 14.2.2; on first start, click **Import kaos.bin...**. KernAmp is not affiliated with or endorsed by Kemper.
+
+          | Download | Contents |
+          |---|---|
+          | \`KernAmp-$PACKAGE-macOS-universal.zip\` | VST3 + standalone app, Apple silicon and Intel, macOS 10.15 or newer |
+          | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3, 64-bit Windows |
+
+          The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.app>\`. The README.txt in each zip has the install steps.
+
+          Source code: [\`$TAG\`](https://github.com/$GH_REPO/tree/$TAG) (GPLv3).
+          EOF
+          cat notes.md
+
+      - name: Create the release and upload the zips
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip dist/SHA256SUMS.txt)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # a re-run of the same tag: replace the files, keep the text
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            flags=()
+            [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "KernAmp $PACKAGE" --notes-file notes.md "${flags[@]}"
+          fi
