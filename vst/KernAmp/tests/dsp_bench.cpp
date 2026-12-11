@@ -74,5 +74,13 @@ int main(int argc, char** argv) {
   }
   printf("emulated %.0f MIPS, %llu idle-loop skips, frames %llu, rig loaded at %llu\n", d.mips, (unsigned long long)d.spinSkips,
          (unsigned long long)d.frames, (unsigned long long)d.rigLoadedFrame);
+  if (KemperCore* c = e.BeginBlock(true)) {   // measurement: loop passes per frame and the PCs they end at (KERNAMP_PCHIST=1)
+    const double fr = (double)c->frameCount();
+    printf("renderBlock passes %.1f per frame\n", fr > 0 ? (double)c->loopPasses() / fr : 0.0);
+    const auto h = c->pcHistogram();
+    uint64_t tot = 0; for (const auto& kv : h) tot += kv.second;
+    for (size_t i = 0; i < h.size() && i < 16; ++i) printf("  pc %06x  %5.1f %%  %.2f per frame\n", h[i].first, 100.0 * h[i].second / (double)tot, h[i].second / fr);
+  }
+  e.EndBlock();
   return 0;
 }

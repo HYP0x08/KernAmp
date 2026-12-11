@@ -25,6 +25,7 @@
 #include "dsp56kBase/logging.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -99,6 +100,10 @@ struct KemperCore::Impl {
     bool    hasSpinSkip2 = false;
     bool    spinSkip2Armed = false;
     uint64_t spinSkips = 0;
+    // measurement (2026-12-11): renderBlock loop passes, and with KERNAMP_PCHIST=1 the PC each pass ends at
+    uint64_t loopPasses = 0;
+    std::unordered_map<uint32_t, uint64_t> pcHist;
+    bool pcHistOn = [] { const char* e = std::getenv("KERNAMP_PCHIST"); return e && *e == '1'; }();
 
     // Harness RX input (single-sample, set by setNextRxSample)
     int32_t nextRxSample = 0;
@@ -557,8 +562,10 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
     // only read in the constructor). Decided once per call, so the JIT branch below does not read the program counter
     // and test two ranges on every block when neither is set (callgrind-measured on the PC before it is kept).
     const bool jitDebugRanges = (d.cfg.jitInterpHi > d.cfg.jitInterpLo) || !d.jitFixDoSet.empty();
+    const bool pcHist = d.pcHistOn;
 
-    for (uint64_t k = 0; k < maxInstr && d.txPos < n; ++k) {
+    uint64_t k = 0;
+    for (; k < maxInstr && d.txPos < n; ++k) {
         // Rig injection: pace SHI bytes into the DSP (once per frame boundary). The test in front is the one that
         // feedRigBytes starts with: the loop runs once per JIT block, and outside of a rig load the call was 3-4 % of
         // the run time (2026-11-20 profile)
@@ -633,6 +640,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
         }
 
         uint32_t pc = d.dsp.getPC().toWord();
+        if (pcHist) ++d.pcHist[pc];
 
         // NULLJSR guard
         if (pc < 2 && d.currentFrame > 64)
@@ -667,6 +675,14 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
                 break;
         }
     }
+    d.loopPasses += k;
+}
+
+uint64_t KemperCore::loopPasses() const { return m_impl->loopPasses; }
+std::vector<std::pair<uint32_t, uint64_t>> KemperCore::pcHistogram() const {
+    std::vector<std::pair<uint32_t, uint64_t>> v(m_impl->pcHist.begin(), m_impl->pcHist.end());
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return v;
 }
 
 // ---- rig injection (slice 3) ----

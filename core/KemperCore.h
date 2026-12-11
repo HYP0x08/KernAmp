@@ -154,6 +154,10 @@ public:
     void     armSpinSkip2();
     // Total spin-skip fast-forwards applied.
     uint64_t spinSkipCount() const;
+    // measurement: passes of renderBlock's loop (one per JIT block run) since boot, and with KERNAMP_PCHIST=1 the PCs
+    // the passes ended at, most frequent first
+    uint64_t loopPasses() const;
+    std::vector<std::pair<uint32_t, uint64_t>> pcHistogram() const;
 
     // Render n mono input frames → n stereo output frames (24-bit in int32). RT-safe.
     void renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, size_t n);
