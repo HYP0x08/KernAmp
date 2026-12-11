@@ -683,6 +683,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
 }
 
 uint64_t KemperCore::loopPasses() const { return m_impl->loopPasses; }
+void KemperCore::resetMeasurement() { m_impl->loopPasses = 0; m_impl->pcHist.clear(); }
 std::vector<std::pair<uint32_t, uint64_t>> KemperCore::pcHistogram() const {
     std::vector<std::pair<uint32_t, uint64_t>> v(m_impl->pcHist.begin(), m_impl->pcHist.end());
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });

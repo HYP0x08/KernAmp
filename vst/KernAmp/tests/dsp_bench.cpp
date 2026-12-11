@@ -39,6 +39,12 @@ int main(int argc, char** argv) {
   e.EndBlock();
   const double warm = std::chrono::duration<double>(clk::now() - t0).count();
   if (e.GetStatus() != RackEngine::kReady) { fprintf(stderr, "engine not ready (status %d) %s\n", e.GetStatus(), e.Error().c_str()); return 1; }
+  size_t frame0 = 0;   // the measurement below covers the timed part only, not the boot and rig load
+  if (KemperCore* c = e.BeginBlock(true)) { c->resetMeasurement(); frame0 = c->frameCount(); }
+  e.EndBlock();
+#ifdef KERNAMP_PERIPH_STATS
+  for (int i = 0; i < 6; ++i) dsp56k::g_periphMinSource[i] = dsp56k::g_periphDelaySum[i] = dsp56k::g_skipStats[i] = 0;
+#endif
   std::vector<int32_t> in(block), l(block), r(block);
   FILE* raw = argc > 6 ? fopen(argv[6], "wb") : nullptr;
   std::vector<size_t> overFrames;   // start frame of each block above 100 % after the first second
@@ -80,7 +86,7 @@ int main(int argc, char** argv) {
   printf("emulated %.0f MIPS, %llu idle-loop skips, frames %llu, rig loaded at %llu\n", d.mips, (unsigned long long)d.spinSkips,
          (unsigned long long)d.frames, (unsigned long long)d.rigLoadedFrame);
   if (KemperCore* c = e.BeginBlock(true)) {   // measurement: loop passes per frame and the PCs they end at (KERNAMP_PCHIST=1)
-    const double fr = (double)c->frameCount();
+    const double fr = (double)(c->frameCount() - frame0);
     printf("renderBlock passes %.1f per frame\n", fr > 0 ? (double)c->loopPasses() / fr : 0.0);
     const auto h = c->pcHistogram();
     uint64_t tot = 0; for (const auto& kv : h) tot += kv.second;

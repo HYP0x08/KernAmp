@@ -160,6 +160,7 @@ public:
     // measurement: passes of renderBlock's loop (one per JIT block run) since boot, and with KERNAMP_PCHIST=1 the PCs
     // the passes ended at, most frequent first
     uint64_t loopPasses() const;
+    void resetMeasurement();   // loop passes and the PC histogram start over (a benchmark leaves out the warm-up)
     std::vector<std::pair<uint32_t, uint64_t>> pcHistogram() const;
 
     // Render n mono input frames → n stereo output frames (24-bit in int32). RT-safe.
