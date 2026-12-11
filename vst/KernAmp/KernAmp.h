@@ -26,6 +26,10 @@
 #include "panel/RackEngine.h"
 #include "panel/RackPanel.h"
 #include "panel/RigManagerView.h"
+#include "IrConvolver.h"
+#include "Dsp24.h"
+#include <memory>
+#include <mutex>
 #include "panel/DspInfoView.h"
 #include "panel/EffectButtonsView.h"
 
@@ -205,6 +209,29 @@ private:
   std::vector<sample> mTestBuf;                     // audio thread, sized in OnActivate
   sample* mTestIn[2] = {nullptr, nullptr};
   void AccumulateOutput(sample** outputs, int nOut, int nFrames);
+  // Impulse-response cabinet (2026-12-11, IrConvolver.h): a convolution on the main output, with the Kemper cabinet off.
+  // UI thread: SetIr builds the filter and posts it; audio thread: ApplyIr adopts it and convolves. The old filter goes
+  // back through mIrRetired and is freed on the UI thread (OnIdle / SetIr), never on the audio thread.
+  struct IrSlot { std::unique_ptr<kernamp::IrConvolver> conv; std::string path; };
+  std::string SetIr(const std::string& path, bool remember = true);              // "" = back to the Kemper cabinet; returns an error text ("" = fine)
+  std::string ActiveIr() const { std::lock_guard<std::mutex> g(mIrMutex); return mIrPath; }
+  void ApplyIr(sample** outputs, int nOut, int nFrames);
+  void CollectIr();
+  void EnforceIrCabinet();                                 // UI thread, OnIdle: a rig loaded while an IR is active keeps its cabinet off
+  std::atomic<IrSlot*> mIrPending{nullptr}, mIrRetired{nullptr};
+  IrSlot* mIrOld = nullptr;                                // audio thread: the filter being faded out
+  bool mIrFading = false;
+  int mIrFadePos = 0;
+  IrSlot* mIrActive = nullptr;                             // audio thread (freed in the destructor, after the engine is released)
+  mutable std::mutex mIrMutex;
+  std::string mIrPath;                                     // the IR in use ("" none), guarded by mIrMutex
+  double mIrRate = 0;                                      // the host rate the filter was made for
+  bool mIrRestored = false;                                // a project state or the config default has been looked at
+  std::string mIrRestorePath = "\x01";                      // UI thread: an IR to load from a project state ("\x01" = none pending)
+  int mIrPrevCabinet = 1;                                  // the Kemper cabinet's state before the IR switched it off
+  std::string mIrEnforcedRig;
+  std::vector<double> mIrBuf2;                             // audio thread: the old path during a fade
+  std::vector<double> mIrBuf;                              // audio thread: one channel as doubles
   std::atomic<double> mOutSumSq{0.0};               // audio thread: output energy since the last dump
   std::atomic<long> mOutFrames{0};
   std::atomic<long> mNrpnSent{0};                   // NRPNs the ring delivered (all time)

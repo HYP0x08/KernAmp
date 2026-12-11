@@ -34,6 +34,11 @@ struct Config {
     // SYSTEM > pedal links (a device setting, all instances): 4 digits, WahPedal>Volume, WahPedal>Pitch, MorphPedal>Wah,
     // MorphPedal>Pitch (1 = on); empty = the firmware's defaults (0011). RackEngine::SetPedalLinks
     std::string pedalLinks;
+    std::string favouriteRigs;  // rig files the user starred in the Rig Manager view, joined by '|' (RackEngine::SetFavourites)
+    std::string irLocations;    // impulse-response folders added to the library view, joined by '|' (2026-12-11)
+    std::string libraryColumns; // the library view's visible columns (sort keys joined by ','); empty = the default five
+    std::string irSelected;     // the impulse response used as the cabinet by new instances ("" = the Kemper cabinet)
+    std::string rigLocations;   // folders the user added to the Rig Manager library, joined by '|' (panel/RigLibrary.h)
 };
 
 // Where the config file lives, per platform:
@@ -42,12 +47,14 @@ struct Config {
 //   Linux:   $XDG_CONFIG_HOME/kernamp/config.json (or ~/.config/kernamp/config.json)
 std::string GetConfigPath();
 
-// The same file under the project's former name (Zamphenom), read by LoadConfig when GetConfigPath() has none yet.
+// The same file under the project's former names, read by LoadConfig when GetConfigPath() has none yet:
+// KernAmp (2026-12-07 to 2026-12-09), then Zamphenom (before 2026-12-07).
+std::string GetKernAmpConfigPath();
 std::string GetLegacyConfigPath();
 
 // Reads whatever keys are present into cfg (leaving fields not found in the file untouched), from GetConfigPath()
-// or, if that does not exist, GetLegacyConfigPath().
-// Returns false if neither file exists or can be opened -- not an error for a first run.
+// or, if that does not exist, GetKernAmpConfigPath(), then GetLegacyConfigPath().
+// Returns false if none of the files exists or can be opened -- not an error for a first run.
 bool LoadConfig(Config& cfg);
 
 // Writes cfg as a small JSON object, creating parent directories as needed.
