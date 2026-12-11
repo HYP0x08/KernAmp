@@ -18,6 +18,9 @@
 #include <vector>
 
 using namespace kernamp;
+#ifdef KERNAMP_PERIPH_STATS
+namespace dsp56k { extern uint64_t g_periphMinSource[6], g_periphDelaySum[6]; }
+#endif
 
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: dsp_bench <segDir> <unpack-dir> <rig.kipr> [seconds=10] [block=512] [out.raw]\n"); return 2; }
@@ -82,6 +85,13 @@ int main(int argc, char** argv) {
     const auto h = c->pcHistogram();
     uint64_t tot = 0; for (const auto& kv : h) tot += kv.second;
     for (size_t i = 0; i < h.size() && i < 16; ++i) printf("  pc %06x  %5.1f %%  %.2f per frame\n", h[i].first, 100.0 * h[i].second / (double)tot, h[i].second / fr);
+#ifdef KERNAMP_PERIPH_STATS
+    static const char* const kSrc[6] = {"ESAI clock", "DAX", "HDI08", "timers", "DMA", "callback"};
+    for (int i = 0; i < 6; ++i)
+      if (dsp56k::g_periphMinSource[i])
+        printf("  next event from %-10s %.2f per frame, mean delay %.1f instructions\n", kSrc[i], dsp56k::g_periphMinSource[i] / fr,
+               (double)dsp56k::g_periphDelaySum[i] / (double)dsp56k::g_periphMinSource[i]);
+#endif
     // KERNAMP_DISASM=<hex lo>-<hex hi>: the program around the hot spots (measurement only)
     if (const char* dz = std::getenv("KERNAMP_DISASM")) {
       unsigned lo = 0, hi = 0;

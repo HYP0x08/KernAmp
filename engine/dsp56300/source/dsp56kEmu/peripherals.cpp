@@ -7,6 +7,9 @@
 
 namespace dsp56k
 {
+#ifdef KERNAMP_PERIPH_STATS
+	uint64_t g_periphMinSource[6] = {}, g_periphDelaySum[6] = {};
+#endif
 	namespace
 	{
 		void setSymbolsX(Disassembler& _disasm)
@@ -772,6 +775,16 @@ namespace dsp56k
 		m_dax.setClocks(m_esaiClock.getSpeedInHz(), m_esaiClock.getExternalClockFrequency());
 
 		auto delay = m_esaiClock.exec();
+#ifdef KERNAMP_PERIPH_STATS
+		// measurement build only: which peripheral sets the next event, and how far away it is
+		uint32_t d[6] = {delay, m_dax.exec(), m_hdi08.exec(), m_disableTimers ? ~0u : m_timers.exec(), m_dma.exec(), m_execCallback ? m_execCallback() : ~0u};
+		int src = 0;
+		for(int i=1; i<6; ++i) if(d[i] < d[src]) src = i;
+		delay = d[src];
+		++g_periphMinSource[src];
+		g_periphDelaySum[src] += delay;
+		return delay;
+#else
 		delay = std::min(delay, m_dax.exec());
 		delay = std::min(delay, m_hdi08.exec());
 		if (!m_disableTimers)
@@ -780,6 +793,7 @@ namespace dsp56k
 		if(m_execCallback)
 			delay = std::min(delay, m_execCallback());
 		return delay;
+#endif
 	}
 
 	void Peripherals56362::reset()
