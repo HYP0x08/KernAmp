@@ -685,6 +685,8 @@ namespace dsp56k
 		void repLoopLC(TWord _pc, const asmjit::Label& _end);
 		// the instruction of a single instruction DO loop body block, see JitConfig::doLoopBodyInRegisters
 		void doLoopBodyInRegisters(TWord _pc, TWord _cycles, TWord _loopEnd);
+		// JitConfig::doLoopMacKernel: whether the loop body at _pc is the FIR tap loop run as C++
+		bool firMacKernel(TWord _pc) const;
 
 		// -------------- bra variants
 		template<BraMode Bmode> void braOrBsr(DspValue& _offset);

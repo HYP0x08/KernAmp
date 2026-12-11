@@ -52,6 +52,10 @@ struct KemperCoreConfig {
     // single instruction DO loop bodies (the cabinet FIR's MAC loop) iterate in host registers, like REP; see
     // dsp56k::JitConfig::doLoopBodyInRegisters. 2026-11-20: output bit-identical to the plain JIT, see AGENTS.md
     bool jitLoopBodyInRegs = true;
+    // the cabinet FIR's MAC loop run as one C++ function (exact integer sum, declines and falls back to the loop above on
+    // anything it cannot match); see dsp56k::JitConfig::doLoopMacKernel. Off until the firmware identity gate and the
+    // callgrind count have run (docs/OPTIMIZATION_PLAN.md). KERNAMP_MACKERNEL=1 turns it on for a measurement.
+    bool jitMacKernel = false;
     std::vector<uint32_t> jitFixDo;        // default: {0x2f64}
     uint32_t jitInterpLo = 0, jitInterpHi = 0;
 

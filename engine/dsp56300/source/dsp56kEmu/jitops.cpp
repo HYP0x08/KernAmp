@@ -1238,6 +1238,101 @@ namespace dsp56k
 		m_opSize += opSize;
 	}
 
+	/*	JitConfig::doLoopMacKernel: the FIR tap loop mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0 run as C++. Called with every DSP register
+		in memory and LC = the number of runs (>= 1). Returns 0 without changing anything when it cannot give exactly what the
+		plain loop gives (see JitConfig::doLoopMacKernel), then the plain loop runs. Each run: a += 2 * x0 * y0 (fractional
+		24 x 24 bit, into the 56-bit accumulator), then x0 = X:(r0), r0 - 1, y0 = Y:(r6), r6 + 1. With no partial sum outside
+		56 bits the result is the exact integer sum in any order, so it is summed in blocks; a block that could overflow is
+		checked product by product. CCR as the last run leaves it: N Z E U from the result, V clear, L and the rest unchanged.
+	*/
+	static TWord callDspFirMacLoop(DSP* _dsp, TWord)
+	{
+		auto& regs = _dsp->regs();
+		const TWord sr = static_cast<TWord>(regs.sr.var);
+
+		if(sr & (SR_S0 | SR_S1 | SR_SM | SR_SA))
+			return 0;
+		if((regs.m[0].var & 0xffffff) != 0xffffff || (regs.m[6].var & 0xffffff) != 0xffffff)
+			return 0;
+
+		const TWord n = static_cast<TWord>(regs.lc.var) & 0xffffff;
+		const TWord r0 = static_cast<TWord>(regs.r[0].var) & 0xffffff;
+		const TWord r6 = static_cast<TWord>(regs.r[6].var) & 0xffffff;
+
+		auto& mem = _dsp->memory();
+		if(n == 0 || r0 >= mem.size(MemArea_X) || r0 < n - 1 || r6 + (n - 1) >= mem.size(MemArea_Y))
+			return 0;
+
+		const TWord* const xMem = mem.getMemAreaPtr(MemArea_X);
+		const TWord* const yMem = mem.getMemAreaPtr(MemArea_Y);
+
+		auto s24 = [](const TWord _w) { return static_cast<int64_t>(static_cast<int32_t>(_w << 8) >> 8); };
+
+		constexpr int64_t lim = int64_t(1) << 55;		// the accumulator: -2^55 .. 2^55-1, right-aligned
+		constexpr int64_t maxProduct = int64_t(1) << 47;	// |2 * x * y| for 24-bit fractions
+
+		int64_t acc = regs.a.var >> g_aluBitOffset;
+
+		acc += 2 * s24(static_cast<TWord>(regs.x.var) & 0xffffff) * s24(static_cast<TWord>(regs.y.var) & 0xffffff);
+		if(acc >= lim || acc < -lim)
+			return 0;
+
+		// the other n-1 runs multiply X:(r0 - k) by Y:(r6 + k), k = 0 .. n-2
+		constexpr TWord block = 128;
+		for(TWord k = 0; k + 1 < n;)
+		{
+			const TWord len = std::min(block, n - 1 - k);
+			const int64_t reach = static_cast<int64_t>(len) * maxProduct;
+
+			if(acc + reach < lim && acc - reach >= -lim)
+			{
+				int64_t sum = 0;
+				for(TWord i = 0; i < len; ++i)
+					sum += s24(xMem[r0 - k - i]) * s24(yMem[r6 + k + i]);
+				acc += 2 * sum;
+			}
+			else
+			{
+				for(TWord i = 0; i < len; ++i)
+				{
+					acc += 2 * s24(xMem[r0 - k - i]) * s24(yMem[r6 + k + i]);
+					if(acc >= lim || acc < -lim)
+						return 0;
+				}
+			}
+			k += len;
+		}
+
+		regs.a.var = static_cast<int64_t>(static_cast<uint64_t>(acc) << g_aluBitOffset);
+		regs.x.var = (regs.x.var & 0xffffff000000) | (xMem[r0 - (n - 1)] & 0xffffff);
+		regs.y.var = (regs.y.var & 0xffffff000000) | (yMem[r6 + (n - 1)] & 0xffffff);
+		regs.r[0].var = static_cast<int32_t>((r0 - n) & 0xffffff);
+		regs.r[6].var = static_cast<int32_t>((r6 + n) & 0xffffff);
+
+		TWord ccr = sr & ~static_cast<TWord>(CCR_N | CCR_Z | CCR_E | CCR_U | CCR_V);
+		if(acc < 0)
+			ccr |= CCR_N;
+		if(acc == 0)
+			ccr |= CCR_Z;
+		const int64_t integerPart = acc >> 47;
+		if(integerPart != 0 && integerPart != -1)
+			ccr |= CCR_E;
+		if(((acc >> 47) & 1) == ((acc >> 46) & 1))
+			ccr |= CCR_U;
+		regs.sr.var = static_cast<int32_t>(ccr);
+
+		return 1;
+	}
+
+	bool JitOps::firMacKernel(const TWord _pc) const
+	{
+		if(!m_block.getConfig().doLoopMacKernel)
+			return false;
+		TWord opA, opB;
+		m_block.dsp().memory().getOpcode(_pc, opA, opB);
+		return opA == 0xf0d0d2;		// mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0
+	}
+
 	/*	The instruction of a block that is a whole DO loop body, see JitConfig::doLoopBodyInRegisters.
 		The plain block runs the instruction once and then its loop end code: if the instruction ends the running loop
 		(LF set, LA = its address) and LC > 1, LC is decremented and the block jumps back to its own start, where the DSP
@@ -1300,12 +1395,47 @@ namespace dsp56k
 		}
 
 		const auto end = m_asm.newLabel();
-		repLoopLC(_pc, end);
-		m_asm.bind(end);
 
-		pool.setRepMode(false);
-		m_repMode = RepNone;
-		m_repTemps.clear();
+		if(firMacKernel(_pc))
+		{
+			// the C++ function reads and writes the DSP registers in memory: everything goes there first, LC holds the run count
+			updateDirtyCCR();
+			pool.releaseAll();
+
+			{
+				const FuncArg r0(m_block, 0);
+				const FuncArg r1(m_block, 1);
+				m_block.mem().makeDspPtr(r0);
+				m_asm.mov(r32(r1), asmjit::Imm(0));
+				m_block.stack().call(asmjit::func_as_ptr(&callDspFirMacLoop));
+			}
+
+			const auto handled = m_asm.newLabel();
+			m_asm.test_(r32(regReturnVal));
+			m_asm.jnz(handled);
+
+			// declined: the in-register loop, then the same state as the other path (registers in memory, CCR resolved)
+			repLoopLC(_pc, end);
+			m_asm.bind(end);
+
+			pool.setRepMode(false);
+			m_repMode = RepNone;
+			m_repTemps.clear();
+
+			updateDirtyCCR();
+			pool.releaseAll();
+
+			m_asm.bind(handled);
+		}
+		else
+		{
+			repLoopLC(_pc, end);
+			m_asm.bind(end);
+
+			pool.setRepMode(false);
+			m_repMode = RepNone;
+			m_repTemps.clear();
+		}
 
 		m_asm.movd(r32(m_dspRegs.getLC(JitDspRegs::Write)), lcBackup);
 
