@@ -569,6 +569,48 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
     const bool pcHist = d.pcHistOn;
 
     uint64_t k = 0;
+
+    /*  Fast path (2026-12-11): the steady state of a running plug-in -- JIT active, no rig bytes to feed, no bisect switch,
+        no hook, no second spin list, at most one spin address. It is the general loop below with everything that cannot
+        change during this call taken out of it and the rest kept in a register: the general loop reloads a dozen fields of
+        the Impl after every block (exec() calls through function pointers, so the compiler cannot keep them), and those
+        loads were about 15 % of the run time at ~78 passes per frame (M1 line profile, 6505 #2). rigInjecting cannot turn
+        true inside this call (only loadRig / sendSysEx set it, between calls), jitActive stays true. Same order of every
+        step as the general loop, so the output is the same (M1 identity gate, see AGENTS.md). */
+    static const bool noFast = [] { const char* e = std::getenv("KERNAMP_NOFASTLOOP"); return e && *e == '1'; }();   // A/B measurement
+    const bool fast = !noFast && d.useJit && d.jitActive && !jitDebugRanges && !pcHist && !d.rigInjecting && !d.hooks.onPostExec &&
+                      !d.hasSpinSkip2 && d.cfg.spinSkip.size() <= 1;
+    if (fast) {
+        auto& dsp = d.dsp;
+        auto& pX = d.pX;
+        const bool hasSpin = d.hasSpinSkip;
+        const uint32_t spinA = hasSpin ? d.cfg.spinSkip[0] : 0xffffffff;
+        auto* const periph = static_cast<Peripherals56362*>(dsp.getPeriph(0));
+        uint32_t pc = dsp.getPC().toWord();
+        for (; k < maxInstr && d.txPos < n; ++k) {
+            if (pc == spinA && pX.shiRxCount() == 0) {   // SPINSKIP, as below
+                const TWord rem = periph->getEsaiClock().getRemainingInstructionsUntil<true>(periph->getEsai().getTransmitFrameSync() != 0);
+                const uint32_t untilPeriph = dsp.getRemainingPeripheralsCycles();
+                const TWord step = (rem < untilPeriph) ? rem : (TWord)untilPeriph;
+                if (step > 0) { dsp.fastForward(step, step); d.spinSkips++; }
+            }
+            dsp.exec();
+            pc = dsp.getPC().toWord();
+            if (pc < 2 && d.currentFrame > 64)
+                break;
+            if ((k & 0xf) == 0 && pX.shiRxCount() > 0)
+                dsp.injectInterrupt(0x44);
+            if ((k & 0xfff) == 0) {
+                const TWord txWr = d.mem.get(MemArea_X, 0x23);
+                const TWord txRd = d.mem.get(MemArea_X, 0x24);
+                if (txWr != txRd)
+                    dsp.injectInterrupt(0x40);
+            }
+        }
+        d.loopPasses += k;
+        return;
+    }
+
     for (; k < maxInstr && d.txPos < n; ++k) {
         // Rig injection: pace SHI bytes into the DSP (once per frame boundary). The test in front is the one that
         // feedRigBytes starts with: the loop runs once per JIT block, and outside of a rig load the call was 3-4 % of

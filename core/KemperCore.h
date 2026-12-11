@@ -57,9 +57,9 @@ struct KemperCoreConfig {
     // 10 s x 4 rigs (Pea V 6505 #2, Value Crunch #1, Sold S+L+O crunch, High Watt crunchy): out.raw bit-identical to the kernel
     // off and to 55539bb, 5.2-5.4x -> 6.3-6.4x real time (+19 %). KERNAMP_MACKERNEL=0 turns it off for a comparison.
     bool jitMacKernel = true;
-    // the JIT's frame-sync spin skip runs to the next peripheral event instead of one instruction short (2026-12-11; measurement
-    // pending, off). KERNAMP_SKIPFULL=0 / 1 overrides.
-    bool jitSkipFullStep = false;
+    // the JIT's frame-sync spin skip runs to the next peripheral event instead of one instruction short (2026-12-11, M1, 4 rigs:
+    // out.raw bit-identical, 1.8 fewer loop passes per frame, +0.3-1.4 %). KERNAMP_SKIPFULL=0 / 1 overrides.
+    bool jitSkipFullStep = true;
     std::vector<uint32_t> jitFixDo;        // default: {0x2f64}
     uint32_t jitInterpLo = 0, jitInterpHi = 0;
 
