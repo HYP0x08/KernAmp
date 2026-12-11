@@ -4,7 +4,7 @@
 
 namespace kernamp {
 
-// 2026-12-11 (DCI playbooks, "NaN / inf at the input"): a NaN used to be cast to int32_t, which is undefined: x86-64 gives
+// 2026-12-11 (review check "NaN / inf at the input"): a NaN used to be cast to int32_t, which is undefined: x86-64 gives
 // INT_MIN (a full-scale negative step into the firmware), arm64 gives 0. A NaN is now silence on both; +-inf saturates.
 inline int32_t ToDsp24(double x, double scale = 8388608.0)
 {

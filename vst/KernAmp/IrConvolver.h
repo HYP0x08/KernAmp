@@ -70,7 +70,7 @@ class IrConvolver {
 // channel and is replaced by the result; `scratch` is a second buffer of at least n doubles. `oldC` / `newC` may be null
 // (null = the dry signal, i.e. the Kemper cabinet). `fadePos` is the number of samples already faded, `fadeLen` the
 // fade's length (<= 0: instant). With oldC == nullptr and a fade not in progress this is the plain filter.
-// No allocation. (2026-12-11, found by the DCI playbooks' "every switch flipped mid-note: no step, no peak".)
+// No allocation. (2026-12-11, found by a review check: "every switch flipped mid-note: no step, no peak".)
 inline void ProcessIrBlock(IrConvolver* oldC, IrConvolver* newC, bool fading, int channel, double* buf, double* scratch,
                            int n, int fadePos, int fadeLen)
 {
