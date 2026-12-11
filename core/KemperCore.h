@@ -53,9 +53,10 @@ struct KemperCoreConfig {
     // dsp56k::JitConfig::doLoopBodyInRegisters. 2026-11-20: output bit-identical to the plain JIT, see AGENTS.md
     bool jitLoopBodyInRegs = true;
     // the cabinet FIR's MAC loop run as one C++ function (exact integer sum, declines and falls back to the loop above on
-    // anything it cannot match); see dsp56k::JitConfig::doLoopMacKernel. Off until the firmware identity gate and the
-    // callgrind count have run (docs/OPTIMIZATION_PLAN.md). KERNAMP_MACKERNEL=1 turns it on for a measurement.
-    bool jitMacKernel = false;
+    // anything it cannot match); see dsp56k::JitConfig::doLoopMacKernel. On since 2026-12-11: M1 Max, 14.2.2 MK2, dsp_bench
+    // 10 s x 4 rigs (Pea V 6505 #2, Value Crunch #1, Sold S+L+O crunch, High Watt crunchy): out.raw bit-identical to the kernel
+    // off and to 55539bb, 5.2-5.4x -> 6.3-6.4x real time (+19 %). KERNAMP_MACKERNEL=0 turns it off for a comparison.
+    bool jitMacKernel = true;
     std::vector<uint32_t> jitFixDo;        // default: {0x2f64}
     uint32_t jitInterpLo = 0, jitInterpHi = 0;
 

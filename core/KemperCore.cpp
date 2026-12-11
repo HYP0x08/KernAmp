@@ -350,8 +350,8 @@ void KemperCore::Impl::configureJit()
     jcfg.aguSupportBitreverse = cfg.aguBitreverse;
     jcfg.doLoopBodyInRegisters = cfg.jitLoopBodyInRegs;
     {   // measurement switch, read once (no getenv on a hot path)
-        static const bool macKernelEnv = [] { const char* e = std::getenv("KERNAMP_MACKERNEL"); return e && *e == '1'; }();
-        jcfg.doLoopMacKernel = cfg.jitMacKernel || macKernelEnv;
+        static const int macKernelEnv = [] { const char* e = std::getenv("KERNAMP_MACKERNEL"); return e && *e ? (*e == '0' ? 0 : 1) : -1; }();
+        jcfg.doLoopMacKernel = macKernelEnv < 0 ? cfg.jitMacKernel : macKernelEnv == 1;
     }
     dsp.getJit().setConfig(jcfg);
 
