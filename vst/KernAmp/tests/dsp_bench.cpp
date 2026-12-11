@@ -8,6 +8,8 @@
 // machine without a DAW in the way. out.raw: the main output, interleaved L/R int32, for comparing two builds
 // bit for bit (an optimisation must not change it). It also lists the blocks above 100 % with their start frame.
 #include "panel/RackEngine.h"
+#include "disasm.h"
+#include "opcodes.h"
 
 #include <chrono>
 #include <cmath>
@@ -80,6 +82,20 @@ int main(int argc, char** argv) {
     const auto h = c->pcHistogram();
     uint64_t tot = 0; for (const auto& kv : h) tot += kv.second;
     for (size_t i = 0; i < h.size() && i < 16; ++i) printf("  pc %06x  %5.1f %%  %.2f per frame\n", h[i].first, 100.0 * h[i].second / (double)tot, h[i].second / fr);
+    // KERNAMP_DISASM=<hex lo>-<hex hi>: the program around the hot spots (measurement only)
+    if (const char* dz = std::getenv("KERNAMP_DISASM")) {
+      unsigned lo = 0, hi = 0;
+      if (std::sscanf(dz, "%x-%x", &lo, &hi) == 2) {
+        static dsp56k::Opcodes ops;
+        dsp56k::Disassembler dis(ops);
+        for (unsigned a = lo; a <= hi;) {
+          std::string txt;
+          const uint32_t len = dis.disassemble(txt, c->readMemory('P', a), c->readMemory('P', a + 1), 0, 0, a);
+          printf("  P:%05x  %s\n", a, txt.c_str());
+          a += len ? len : 1;
+        }
+      }
+    }
   }
   e.EndBlock();
   return 0;
