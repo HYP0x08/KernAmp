@@ -204,46 +204,123 @@ bool LoadIr(const std::string& path, double hostRate, IrData& out, std::string& 
 }
 
 // ---- the convolver ---------------------------------------------------------------------------------------------------
-struct IrConvolver::Impl {
-  static constexpr int B = IrConvolver::kBlock, N = 2 * B, kRing = 2 * B;   // kRing: power of two >= 2B
-  Fft fft{N};
-  int P = 1;
-  struct Filter { std::vector<double> head; std::vector<std::vector<cd>> H; };   // H[k-1] = FFT of partition k
-  std::vector<Filter> filters;   // 1 or 2
-  struct State {
-    std::vector<double> ring = std::vector<double>(kRing, 0.0), tail = std::vector<double>(B, 0.0);
-    std::vector<std::vector<cd>> fdl;   // the last P-1 input spectra, newest first via `fdlPos`
+/*  Two uniformly partitioned overlap-save stages (2026-12-11; it was one stage of 128-sample partitions over the whole IR,
+    whose per-block multiply-accumulate grew with the IR length: a 1 s IR at 48 kHz was 375 partitions per 128 samples,
+    ~9 % of a core for stereo):
+    - taps [0, B): direct, per sample (no latency);
+    - taps [B, kSplit): stage 1, partitions of B = 128, computed every 128 samples;
+    - taps [kSplit, end): stage 2, partitions of kSplit = 2048, computed every 2048 samples. Its first partition starts at
+      tap 2048, so the input it needs for the next 2048 outputs is all there at the block boundary: no added latency.
+    Partition k of a stage with block size S covers taps [k*S, (k+1)*S) and uses the input spectrum of block m-k, as before.
+    The same zero-latency output, the same test against direct convolution (ir_convolver_test). */
+namespace {
+struct Stage {
+  int B = 0, N = 0, P = 1;      // block size, FFT size 2B, partitions incl. partition 0 (computed elsewhere)
+  int k0 = 1;                   // first partition this stage computes
+  std::unique_ptr<Fft> fft;
+  struct Filt { std::vector<std::vector<double>> Hr, Hi; };   // [k - k0]: bins 0..B, real / imaginary
+  std::vector<Filt> filters;
+  struct Ch {
+    std::vector<double> ring, tail;
+    std::vector<std::vector<double>> fdlR, fdlI;   // the last P-1 input spectra, newest at fdlPos
+    std::vector<double> accR, accI;
+    std::vector<cd> frame, acc;
     int fdlPos = 0;
-    uint64_t n = 0;                     // absolute sample counter
-    int pos = 0;                        // sample inside the block
-    std::vector<cd> frame = std::vector<cd>(N), acc = std::vector<cd>(N);
   };
-  State st[2];
+  Ch ch[2];
 
-  void startBlock(State& s, const Filter& f) {
-    // frame = the last 2B samples (blocks m-2, m-1)
-    for (int j = 0; j < N; ++j) s.frame[(size_t)j] = cd(s.ring[(size_t)((s.n - (uint64_t)N + (uint64_t)j) & (uint64_t)(kRing - 1))], 0.0);
-    if (P > 1) {
-      fft.run(s.frame.data(), false);
-      // real input: bins above N/2 are the conjugates of the ones below, so only bins 0..B are stored and multiplied
-      // (half the work and memory); the full spectrum is rebuilt for the inverse transform
-      s.fdlPos = (s.fdlPos + 1) % (P - 1);
-      std::copy(s.frame.begin(), s.frame.begin() + (B + 1), s.fdl[(size_t)s.fdlPos].begin());
-      std::fill(s.acc.begin(), s.acc.begin() + (B + 1), cd(0, 0));
-      for (int k = 1; k < P; ++k) {   // X_{m-k} is k-1 slots behind the newest
-        const cd* X = s.fdl[(size_t)(((s.fdlPos - (k - 1)) % (P - 1) + (P - 1)) % (P - 1))].data();
-        const cd* H = f.H[(size_t)(k - 1)].data();
-        cd* a = s.acc.data();
-        for (int b = 0; b <= B; ++b) {   // explicit real arithmetic: std::complex's operator* checks for NaN and is slow
-          const double hr = H[b].real(), hi = H[b].imag(), xr = X[b].real(), xi = X[b].imag();
-          a[b] += cd(hr * xr - hi * xi, hr * xi + hi * xr);
+  bool active() const { return P > k0; }
+
+  // taps: per filter channel, the whole IR; this stage takes partitions k0 .. P-1 of block size b
+  void init(int b, int firstPartition, int partitions, const std::vector<std::vector<double>>& taps) {
+    B = b; N = 2 * b; k0 = firstPartition; P = partitions;
+    if (!active()) return;
+    fft.reset(new Fft(N));
+    for (const auto& t : taps) {
+      Filt f;
+      for (int k = k0; k < P; ++k) {
+        std::vector<cd> buf((size_t)N, cd(0, 0));
+        for (int i = 0; i < B; ++i) {
+          const size_t idx = (size_t)k * (size_t)B + (size_t)i;
+          if (idx < t.size()) buf[(size_t)i] = cd(t[idx], 0.0);
         }
+        fft->run(buf.data(), false);
+        std::vector<double> hr((size_t)B + 1), hi((size_t)B + 1);
+        for (int q = 0; q <= B; ++q) { hr[(size_t)q] = buf[(size_t)q].real(); hi[(size_t)q] = buf[(size_t)q].imag(); }
+        f.Hr.push_back(std::move(hr));
+        f.Hi.push_back(std::move(hi));
       }
-      for (int b = 1; b < B; ++b) s.acc[(size_t)(N - b)] = std::conj(s.acc[(size_t)b]);
-      fft.run(s.acc.data(), true);
-      for (int j = 0; j < B; ++j) s.tail[(size_t)j] = s.acc[(size_t)(B + j)].real();
+      filters.push_back(std::move(f));
+    }
+    for (auto& c : ch) {
+      c.ring.assign((size_t)N, 0.0);
+      c.tail.assign((size_t)B, 0.0);
+      c.fdlR.assign((size_t)(P - k0), std::vector<double>((size_t)B + 1, 0.0));
+      c.fdlI.assign((size_t)(P - k0), std::vector<double>((size_t)B + 1, 0.0));
+      c.accR.assign((size_t)B + 1, 0.0);
+      c.accI.assign((size_t)B + 1, 0.0);
+      c.frame.assign((size_t)N, cd(0, 0));
+      c.acc.assign((size_t)N, cd(0, 0));
+      c.fdlPos = 0;
     }
   }
+
+  void reset() {
+    for (auto& c : ch) {
+      std::fill(c.ring.begin(), c.ring.end(), 0.0);
+      std::fill(c.tail.begin(), c.tail.end(), 0.0);
+      for (auto& x : c.fdlR) std::fill(x.begin(), x.end(), 0.0);
+      for (auto& x : c.fdlI) std::fill(x.begin(), x.end(), 0.0);
+      c.fdlPos = 0;
+    }
+  }
+
+  // at a block boundary (n = absolute count of samples written so far): the contribution to the next B outputs
+  void startBlock(Ch& c, const Filt& f, uint64_t n) {
+    for (int j = 0; j < N; ++j) c.frame[(size_t)j] = cd(c.ring[(size_t)((n - (uint64_t)N + (uint64_t)j) & (uint64_t)(N - 1))], 0.0);
+    fft->run(c.frame.data(), false);
+    // real input: bins above N/2 are the conjugates of the ones below, so only bins 0..B are stored and multiplied; the
+    // full spectrum is rebuilt for the inverse transform. The input spectrum of block m-1 is "partition 1 behind".
+    const int D = P - k0;   // delay-line length: spectra of blocks m-1 .. m-(P-1)... only the ones partitions k0.. use
+    c.fdlPos = (c.fdlPos + 1) % D;
+    {
+      double* xr = c.fdlR[(size_t)c.fdlPos].data();
+      double* xi = c.fdlI[(size_t)c.fdlPos].data();
+      for (int q = 0; q <= B; ++q) { xr[q] = c.frame[(size_t)q].real(); xi[q] = c.frame[(size_t)q].imag(); }
+    }
+    double* ar = c.accR.data();
+    double* ai = c.accI.data();
+    std::fill(ar, ar + (B + 1), 0.0);
+    std::fill(ai, ai + (B + 1), 0.0);
+    for (int k = k0; k < P; ++k) {   // X_{m-k}: the newest spectrum is X_{m-1}, so k-1 slots behind it
+      const int back = k - 1 - (k0 - 1);   // slots behind the newest, counted within this stage's line
+      const size_t slot = (size_t)(((c.fdlPos - back) % D + D) % D);
+      const double* xr = c.fdlR[slot].data();
+      const double* xi = c.fdlI[slot].data();
+      const double* hr = f.Hr[(size_t)(k - k0)].data();
+      const double* hi = f.Hi[(size_t)(k - k0)].data();
+      for (int q = 0; q <= B; ++q) {
+        ar[q] += hr[q] * xr[q] - hi[q] * xi[q];
+        ai[q] += hr[q] * xi[q] + hi[q] * xr[q];
+      }
+    }
+    for (int q = 0; q <= B; ++q) c.acc[(size_t)q] = cd(ar[q], ai[q]);
+    for (int q = 1; q < B; ++q) c.acc[(size_t)(N - q)] = std::conj(c.acc[(size_t)q]);
+    fft->run(c.acc.data(), true);
+    for (int j = 0; j < B; ++j) c.tail[(size_t)j] = c.acc[(size_t)(B + j)].real();
+  }
+};
+}  // namespace
+
+struct IrConvolver::Impl {
+  static constexpr int B = IrConvolver::kBlock, kRing = 2 * B, kSplit = 2048;
+  std::vector<std::vector<double>> headRev;   // per filter: taps B-1 .. 0
+  Stage s1, s2;
+  struct State {
+    std::vector<double> lin = std::vector<double>(2 * kRing, 0.0);   // the last samples twice over: one run of memory
+    uint64_t n = 0;                                                    // absolute sample counter
+  };
+  State st[2];
 };
 
 IrConvolver::IrConvolver(const std::vector<std::vector<double>>& ir) : mImpl(new Impl) {
@@ -253,53 +330,65 @@ IrConvolver::IrConvolver(const std::vector<std::vector<double>>& ir) : mImpl(new
   if (taps.size() > 2) taps.resize(2);
   size_t len = 0;
   for (const auto& t : taps) len = std::max(len, t.size());
-  m.P = (int)((len + Impl::B - 1) / Impl::B);
-  if (m.P < 1) m.P = 1;
-  mPartitions = m.P;
+  mPartitions = (int)((len + Impl::B - 1) / Impl::B);
+  if (mPartitions < 1) mPartitions = 1;
   for (const auto& t : taps) {
-    Impl::Filter f;
-    f.head.assign(Impl::B, 0.0);
-    for (int i = 0; i < Impl::B && (size_t)i < t.size(); ++i) f.head[(size_t)i] = t[(size_t)i];
-    for (int k = 1; k < m.P; ++k) {
-      std::vector<cd> buf((size_t)Impl::N, cd(0, 0));
-      for (int i = 0; i < Impl::B; ++i) {
-        const size_t idx = (size_t)k * Impl::B + (size_t)i;
-        if (idx < t.size()) buf[(size_t)i] = cd(t[idx], 0.0);
-      }
-      m.fft.run(buf.data(), false);
-      buf.resize((size_t)Impl::B + 1);   // bins 0..B only (see startBlock)
-      f.H.push_back(std::move(buf));
-    }
-    m.filters.push_back(std::move(f));
+    std::vector<double> h(Impl::B, 0.0);
+    for (int i = 0; i < Impl::B && (size_t)i < t.size(); ++i) h[(size_t)(Impl::B - 1 - i)] = t[(size_t)i];
+    m.headRev.push_back(std::move(h));
   }
-  for (auto& s : m.st) s.fdl.assign((size_t)std::max(1, m.P - 1), std::vector<cd>((size_t)Impl::B + 1, cd(0, 0)));
+  // stage 1: partitions 1 .. up to the split (taps below kSplit); stage 2: partitions of kSplit from 1 on (taps kSplit..)
+  const int p1 = (int)std::min<size_t>((len + Impl::B - 1) / Impl::B, (size_t)(Impl::kSplit / Impl::B));
+  m.s1.init(Impl::B, 1, std::max(1, p1), taps);
+  if (len > (size_t)Impl::kSplit) m.s2.init(Impl::kSplit, 1, (int)((len + Impl::kSplit - 1) / Impl::kSplit), taps);
 }
 
 IrConvolver::~IrConvolver() = default;
 
 void IrConvolver::Reset() {
   Impl& m = *mImpl;
-  for (auto& s : m.st) {
-    std::fill(s.ring.begin(), s.ring.end(), 0.0);
-    std::fill(s.tail.begin(), s.tail.end(), 0.0);
-    for (auto& x : s.fdl) std::fill(x.begin(), x.end(), cd(0, 0));
-    s.fdlPos = 0; s.n = 0; s.pos = 0;
-  }
+  m.s1.reset();
+  m.s2.reset();
+  for (auto& s : m.st) { std::fill(s.lin.begin(), s.lin.end(), 0.0); s.n = 0; }
 }
 
 void IrConvolver::Process(int channel, const double* in, double* out, int n) {
   Impl& m = *mImpl;
-  Impl::State& s = m.st[channel & 1];
-  const Impl::Filter& f = m.filters[m.filters.size() > 1 ? (size_t)(channel & 1) : 0];
+  const int c = channel & 1;
+  Impl::State& s = m.st[c];
+  const size_t fi = m.headRev.size() > 1 ? (size_t)c : 0;
+  const double* hr = m.headRev[fi].data();
+  Stage::Ch& c1 = m.s1.ch[c];
+  Stage::Ch& c2 = m.s2.ch[c];
+  const bool st1 = m.s1.active(), st2 = m.s2.active();
   for (int i = 0; i < n; ++i) {
-    if (s.pos == 0) m.startBlock(s, f);
+    if (st1 && (s.n % (uint64_t)Impl::B) == 0) m.s1.startBlock(c1, m.s1.filters[fi], s.n);
+    // stage 2 of the right channel runs half a block later than the left one's, so the two big blocks never fall into the
+    // same host buffer (the worst block, not the average, decides whether a small buffer keeps up)
+    const uint64_t off2 = c ? (uint64_t)(Impl::kSplit / 2) : 0;
+    const uint64_t pos2 = (s.n + (uint64_t)Impl::kSplit - off2) % (uint64_t)Impl::kSplit;
+    if (st2 && pos2 == 0) m.s2.startBlock(c2, m.s2.filters[fi], s.n);
     const double x = in[i];
-    s.ring[(size_t)(s.n & (uint64_t)(Impl::kRing - 1))] = x;
-    double y = s.tail[(size_t)s.pos];
-    for (int k = 0; k < Impl::B; ++k) y += f.head[(size_t)k] * s.ring[(size_t)((s.n - (uint64_t)k) & (uint64_t)(Impl::kRing - 1))];
+    if (st1) c1.ring[(size_t)(s.n & (uint64_t)(m.s1.N - 1))] = x;
+    if (st2) c2.ring[(size_t)(s.n & (uint64_t)(m.s2.N - 1))] = x;
+    // the direct part: the last B samples are one run of memory (written twice), the head reversed: a forward dot product
+    // with four partial sums the compiler vectorizes
+    const size_t w = (size_t)(s.n & (uint64_t)(Impl::kRing - 1));
+    s.lin[w] = x;
+    s.lin[w + Impl::kRing] = x;
+    const double* xs = &s.lin[w + Impl::kRing - (Impl::B - 1)];
+    double a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+    for (int k = 0; k < Impl::B; k += 4) {
+      a0 += hr[k] * xs[k];
+      a1 += hr[k + 1] * xs[k + 1];
+      a2 += hr[k + 2] * xs[k + 2];
+      a3 += hr[k + 3] * xs[k + 3];
+    }
+    double y = (a0 + a1) + (a2 + a3);
+    if (st1) y += c1.tail[(size_t)(s.n % (uint64_t)Impl::B)];
+    if (st2) y += c2.tail[(size_t)pos2];
     out[i] = y;
     ++s.n;
-    if (++s.pos == Impl::B) s.pos = 0;
   }
 }
 
