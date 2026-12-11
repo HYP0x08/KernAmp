@@ -76,23 +76,41 @@ bool Resampler::Setup(double inRate, double outRate, int channels) {
 
 void Resampler::Reset() {
   for (auto& v : mHist) v.assign((size_t)std::max(0, mTaps - 1), 0.0);
+  mZeroRun.assign(mHist.size(), mHist.empty() ? 0 : mHist[0].size());   // the history starts as zeros
   mPhase = 0;
   mNext = (size_t)std::max(0, mTaps - 1);   // the first output is aligned with the first input
 }
 
 int Resampler::Process(const double* const* in, int n, std::vector<double>* out) {
   if (!Valid()) return 0;
-  for (int c = 0; c < mCh; ++c) mHist[(size_t)c].insert(mHist[(size_t)c].end(), in[c], in[c] + n);
+  for (int c = 0; c < mCh; ++c) {
+    mHist[(size_t)c].insert(mHist[(size_t)c].end(), in[c], in[c] + n);
+    // trailing zeros of the history (2026-12-11): a channel that is silent (the Return and the Send outside PROFILER mode)
+    // gives exactly 0 for every output whose window lies in them, without the dot product
+    int t = 0;
+    while (t < n && in[c][n - 1 - t] == 0.0) ++t;
+    mZeroRun[(size_t)c] = t == n ? mZeroRun[(size_t)c] + (size_t)n : (size_t)t;
+  }
   const size_t size = mHist.empty() ? 0 : mHist[0].size();
   int produced = 0;
   while (mNext < size) {
     const double* coef = &mCoef[(size_t)mPhase * (size_t)mTaps];
     const size_t first = mNext + 1 - (size_t)mTaps;
     for (int c = 0; c < mCh; ++c) {
+      if (mZeroRun[(size_t)c] >= size - first) { out[c].push_back(0.0); continue; }
       const double* x = &mHist[(size_t)c][first];
-      double acc = 0;
-      for (int k = 0; k < mTaps; ++k) acc += x[k] * coef[k];
-      out[c].push_back(acc);
+      // four partial sums (2026-12-11): one sum was a chain of dependent multiply-adds the CPU could not overlap, about
+      // 4x slower; the rounding differs from the single sum at the 1e-16 level (resampler_test's bounds are unchanged)
+      double a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+      int k = 0;
+      for (; k + 4 <= mTaps; k += 4) {
+        a0 += x[k] * coef[k];
+        a1 += x[k + 1] * coef[k + 1];
+        a2 += x[k + 2] * coef[k + 2];
+        a3 += x[k + 3] * coef[k + 3];
+      }
+      for (; k < mTaps; ++k) a0 += x[k] * coef[k];
+      out[c].push_back((a0 + a1) + (a2 + a3));
     }
     ++produced;
     mPhase += mM;
