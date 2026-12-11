@@ -19,7 +19,7 @@
 
 using namespace kernamp;
 #ifdef KERNAMP_PERIPH_STATS
-namespace dsp56k { extern uint64_t g_periphMinSource[6], g_periphDelaySum[6]; }
+namespace dsp56k { extern uint64_t g_periphMinSource[6], g_periphDelaySum[6], g_skipStats[6]; }
 #endif
 
 int main(int argc, char** argv) {
@@ -91,6 +91,11 @@ int main(int argc, char** argv) {
       if (dsp56k::g_periphMinSource[i])
         printf("  next event from %-10s %.2f per frame, mean delay %.1f instructions\n", kSrc[i], dsp56k::g_periphMinSource[i] / fr,
                (double)dsp56k::g_periphDelaySum[i] / (double)dsp56k::g_periphMinSource[i]);
+    {
+      const auto* k = dsp56k::g_skipStats;
+      printf("  JIT frame-sync skip: %.2f calls per frame (not allowed %.2f, SHI pending %.2f, step 0 %.2f, step 1 %.2f), mean step %.1f\n",
+             k[0] / fr, k[1] / fr, k[2] / fr, k[3] / fr, k[4] / fr, k[0] ? (double)k[5] / (double)(k[0] - k[1] - k[2]) : 0.0);
+    }
 #endif
     // KERNAMP_DISASM=<hex lo>-<hex hi>: the program around the hot spots (measurement only)
     if (const char* dz = std::getenv("KERNAMP_DISASM")) {
