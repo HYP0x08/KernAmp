@@ -549,6 +549,10 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
         d.laRingCode = d.mem.get(MemArea_P, 0x38) == 0x07df62 && d.mem.get(MemArea_P, 0x39) == 0x075f68;
 
     const uint64_t maxInstr = n * d.cfg.instrPerFrame + 1000000;
+    // JITINTERP / JITFIXDO are bisect switches: unset in normal use, and fixed for the life of the core (the config is
+    // only read in the constructor). Decided once per call, so the JIT branch below does not read the program counter
+    // and test two ranges on every block when neither is set (callgrind-measured on the PC before it is kept).
+    const bool jitDebugRanges = (d.cfg.jitInterpHi > d.cfg.jitInterpLo) || !d.jitFixDoSet.empty();
 
     for (uint64_t k = 0; k < maxInstr && d.txPos < n; ++k) {
         // Rig injection: pace SHI bytes into the DSP (once per frame boundary). The test in front is the one that
@@ -595,16 +599,20 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
 
         // Instruction dispatch: interpreter by default, JIT when active and threshold reached
         if (d.useJit && d.jitActive) {
-            const uint32_t pcNow = d.dsp.getPC().toWord();
-            // JITINTERP range: run these PCs on the interpreter to bisect by address
-            if (d.cfg.jitInterpHi > d.cfg.jitInterpLo &&
-                pcNow >= d.cfg.jitInterpLo && pcNow < d.cfg.jitInterpHi)
-                d.dsp.execInterpreter();
-            // JITFIXDO: interpret known-bad do instructions
-            else if (pcNow >= d.jitFixDoLo && pcNow <= d.jitFixDoHi && d.jitFixDoSet.count(pcNow))
-                d.dsp.execInterpreter();
-            else
+            if (!jitDebugRanges) {
                 d.dsp.exec();
+            } else {
+                const uint32_t pcNow = d.dsp.getPC().toWord();
+                // JITINTERP range: run these PCs on the interpreter to bisect by address
+                if (d.cfg.jitInterpHi > d.cfg.jitInterpLo &&
+                    pcNow >= d.cfg.jitInterpLo && pcNow < d.cfg.jitInterpHi)
+                    d.dsp.execInterpreter();
+                // JITFIXDO: interpret known-bad do instructions
+                else if (pcNow >= d.jitFixDoLo && pcNow <= d.jitFixDoHi && d.jitFixDoSet.count(pcNow))
+                    d.dsp.execInterpreter();
+                else
+                    d.dsp.exec();
+            }
         } else {
             d.dsp.execInterpreter();
         }
