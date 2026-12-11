@@ -53,7 +53,15 @@ namespace dsp56k
 			return;
 		const uint32_t untilPeriph = _dsp->getRemainingPeripheralsCycles();
 		const TWord step = (_instructions < untilPeriph) ? _instructions : static_cast<TWord>(untilPeriph);
-		if(step > 1)
+		// Full step (DSP::frameSyncSkipFullStep): stopping one instruction short made every peripheral event during the spin two
+		// block runs - the spin instruction ran once more right before the event, found nothing changed and skipped 0 - the
+		// same thing KernAmp's renderBlock SPINSKIP fixed on 2026-11-20 with its output unchanged
+		if(_dsp->frameSyncSkipFullStep())
+		{
+			if(step > 0)
+				_dsp->fastForward(step, step);
+		}
+		else if(step > 1)
 			_dsp->fastForward(step - 1, step - 1);
 	}
 

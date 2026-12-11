@@ -358,6 +358,10 @@ void KemperCore::Impl::configureJit()
         static const int macKernelEnv = [] { const char* e = std::getenv("KERNAMP_MACKERNEL"); return e && *e ? (*e == '0' ? 0 : 1) : -1; }();
         jcfg.doLoopMacKernel = macKernelEnv < 0 ? cfg.jitMacKernel : macKernelEnv == 1;
     }
+    {   // the JIT's frame-sync spin skip to the event, not one short of it (DSP::setFrameSyncSkipFullStep); KERNAMP_SKIPFULL=0/1 overrides
+        static const int env = [] { const char* e = std::getenv("KERNAMP_SKIPFULL"); return e && *e ? (*e == '0' ? 0 : 1) : -1; }();
+        dsp.setFrameSyncSkipFullStep(env < 0 ? cfg.jitSkipFullStep : env == 1);
+    }
     dsp.getJit().setConfig(jcfg);
 
     if (cfg.jitInterpHi > cfg.jitInterpLo)
