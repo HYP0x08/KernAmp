@@ -48,6 +48,7 @@ class Resampler {
   double mDelayIn = 0;
   std::vector<double> mCoef;                 // [phase][tap], taps reversed: a forward dot product over the history
   std::vector<std::vector<double>> mHist;    // per channel: the last mTaps-1 inputs, then the new ones
+  std::vector<size_t> mZeroRun;              // per channel: how many of the newest history samples are 0.0
   int mPhase = 0;                            // (n * M) mod L of the next output
   size_t mNext = 0;                          // history index of the newest input the next output needs
 };

@@ -248,6 +248,9 @@ private:
   // Hero spectrum analyzer: the amp output is pushed from the audio thread; the FFT runs on the
   // main thread (OnIdle). Cheap -- it never touches the DSP.
   ISpectrumSender<2> mSender;
+  // The spectrum analyzer control is not part of the panel any more: while it is not attached the sender is not fed
+  // (it copied every audio block into a queue and ran an FFT on each UI idle for nothing; 2026-12-11).
+  std::atomic<bool> mSpectrumActive{false};
   void SyncSpectrumUI();
   // Feed the analyzer: channel 0 = dry input, channel 1 = amp output (overlaid for comparison).
   void FeedAnalyzer(sample** inputs, sample** outputs, int nIn, int nFrames);
