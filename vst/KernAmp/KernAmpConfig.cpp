@@ -146,12 +146,20 @@ std::string GetLegacyConfigPath()
     return ConfigPathFor("Zamphenom", "zamphenom");
 }
 
+// The working copy was called Verner for a few days (2026-12-09 until 2026-12-11, never released): settings saved then
+// are still found. Spelled with the old name on purpose -- this is a path on disk, not the product name.
+std::string GetVernerConfigPath()
+{
+    return ConfigPathFor("Verner", "verner");
+}
+
 bool LoadConfig(Config& cfg)
 {
-    // KernAmp was called Zamphenom until 2026-12-07: with no KernAmp config yet, start from the old one (its folders
-    // -- imported firmware, rigs, DSP segments -- stay where they are). The next SaveConfig writes the KernAmp file;
-    // the old file is never changed.
+    // KernAmp was called Zamphenom until 2026-12-07 (and Verner in a working copy until 2026-12-11): with no KernAmp config
+    // yet, start from the newest older one that exists (its folders -- imported firmware, rigs, DSP segments -- stay where
+    // they are). The next SaveConfig writes the KernAmp file; the old files are never changed.
     std::ifstream f(GetConfigPath(), std::ios::binary);
+    if (!f) f.open(GetVernerConfigPath(), std::ios::binary);
     if (!f) f.open(GetLegacyConfigPath(), std::ios::binary);
     if (!f) return false;
 
@@ -172,6 +180,16 @@ bool LoadConfig(Config& cfg)
     if (found && !v.empty()) cfg.uiScale = v;
     v = FindStringField(json, "pedalLinks", found);
     if (found) cfg.pedalLinks = v;
+    v = FindStringField(json, "favouriteRigs", found);
+    if (found) cfg.favouriteRigs = v;
+    v = FindStringField(json, "rigLocations", found);
+    if (found) cfg.rigLocations = v;
+    v = FindStringField(json, "irLocations", found);
+    if (found) cfg.irLocations = v;
+    v = FindStringField(json, "libraryColumns", found);
+    if (found) cfg.libraryColumns = v;
+    v = FindStringField(json, "irSelected", found);
+    if (found) cfg.irSelected = v;
     return true;
 }
 
@@ -191,7 +209,12 @@ bool SaveConfig(const Config& cfg)
       << "  \"fwDir\": \"" << JsonEscape(cfg.fwDir) << "\",\n"
       << "  \"model\": \"" << JsonEscape(cfg.model) << "\",\n"
       << "  \"uiScale\": \"" << JsonEscape(cfg.uiScale) << "\",\n"
-      << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\"\n"
+      << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\",\n"
+      << "  \"favouriteRigs\": \"" << JsonEscape(cfg.favouriteRigs) << "\",\n"
+      << "  \"rigLocations\": \"" << JsonEscape(cfg.rigLocations) << "\",\n"
+      << "  \"irLocations\": \"" << JsonEscape(cfg.irLocations) << "\",\n"
+      << "  \"libraryColumns\": \"" << JsonEscape(cfg.libraryColumns) << "\",\n"
+      << "  \"irSelected\": \"" << JsonEscape(cfg.irSelected) << "\"\n"
       << "}\n";
     return f.good();
 }

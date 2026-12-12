@@ -74,6 +74,7 @@ add_library(kernamp_panel STATIC
   panel/Performances.cpp
   panel/PerfBank.cpp
   panel/MidiAssign.cpp
+  panel/RigLibrary.cpp
   panel/PanelModel.cpp
 )
 target_include_directories(kernamp_panel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -93,6 +94,9 @@ iplug_add_plugin(${PROJECT_NAME}
     KernAmp.cpp
     HostRate.cpp
     HostRate.h
+    IrConvolver.cpp
+    IrConvolver.h
+    Dsp24.h
     panel/RackEngine.cpp
     panel/RackEngine.h
     panel/RackPanel.cpp
@@ -193,6 +197,15 @@ if(MSVC)
 endif()
 
 # End-to-end panel <-> engine test through RackEngine (BYOF data required at run time; see the file).
+# Library view file operations (rename / edit tags / copy / move / trash / favourites) and amp + cabinet composing: no firmware needed.
+add_executable(rig_files_test tests/rig_files_test.cpp panel/RackEngine.cpp)
+target_link_libraries(rig_files_test PRIVATE kernamp_panel kempercore_z)
+target_include_directories(rig_files_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(rig_files_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+add_executable(kipr_compose_test tests/kipr_compose_test.cpp)
+target_link_libraries(kipr_compose_test PRIVATE kernamp_panel)
+target_include_directories(kipr_compose_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(kipr_compose_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 add_executable(rack_e2e tests/rack_e2e.cpp panel/RackEngine.cpp)
 target_link_libraries(rack_e2e PRIVATE kernamp_panel kempercore_z)
 target_include_directories(rack_e2e PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -229,6 +242,16 @@ endif()
 add_executable(rm_server tests/rm_server.cpp)
 target_link_libraries(rm_server PRIVATE kernamp_net)
 set_target_properties(rm_server PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+# rig_library_test: the Rig Manager view's folder tree (panel/RigLibrary), no firmware, no iPlug2
+add_executable(rig_library_test tests/rig_library_test.cpp panel/RigLibrary.cpp)
+target_include_directories(rig_library_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(rig_library_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
+# ir_convolver_test: the impulse-response cabinet (IrConvolver.cpp): against direct convolution, zero latency, WAV formats, IR loading. No data needed.
+add_executable(ir_convolver_test tests/ir_convolver_test.cpp IrConvolver.cpp HostRate.cpp)
+target_include_directories(ir_convolver_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(ir_convolver_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
 add_executable(rm_net_test tests/rm_net_test.cpp)
 target_link_libraries(rm_net_test PRIVATE kernamp_net)
 set_target_properties(rm_net_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

@@ -61,4 +61,23 @@ bool WriteKipr(const std::vector<uint8_t>& original, const std::map<int, int>& v
                const std::map<int, std::string>& strings, std::vector<uint8_t>& out, std::string& err,
                const std::map<int, std::vector<uint8_t>>& blobs = {});
 
+// Which part of a rig a file event belongs to, for splitting a rig into "amp" and "cabinet" (2026-12-11).
+// The firmware's ProfMIDI.xml defines the two profile units: ampprofile = strings 0x10..0x1B, blobs 0x10 / 0x11 / 0x21;
+// cabinetprofile = strings 0x20..0x2E, blobs 0x20 / 0x31 / 0x41 (the firmware comment: "everything is amp except 0x31").
+// The parameter blocks follow: 1280 = the amp unit, 1536 = the cabinet unit, 17664.. / 17920.. their category keywords,
+// and the func-6 blocks tagged 0x0A00 / 0x0C00 (ARM-side data whose meaning is not known; kept with their unit).
+// The tonestack (1408) stays with the rig: it is the EQ, not part of the amp profile.
+enum class RigPart { Other, Amp, Cabinet };
+
+// Returns `base` (a .kipr/.krig) with its amp and / or cabinet taken from `ampFrom` / `cabFrom`: every event of that part
+// is dropped from the base and the source's events of the same part are written in the place of the first one dropped
+// (appended before any non-SysEx tail if the base had none). Pass an empty vector to keep the base's own part.
+// Nothing else changes (name, author, effects, tonestack, parameter order...). False with `err` if a file is not a
+// .kipr, or a part is requested from a file that has none.
+bool ComposeRig(const std::vector<uint8_t>& base, const std::vector<uint8_t>& ampFrom, const std::vector<uint8_t>& cabFrom,
+                std::vector<uint8_t>& out, std::string& err);
+
+// True if the file carries events of `part` (a rig with an amp profile / a cabinet profile).
+bool HasRigPart(const std::vector<uint8_t>& kipr, RigPart part);
+
 }  // namespace kernamp

@@ -125,13 +125,7 @@ static std::vector<float> LoadMonoWav(const char* path)
 }
 
 
-static inline int32_t ToDsp24(double x)
-{
-  double v = x * k24BitScale;
-  if (v > 8388607.0) v = 8388607.0;
-  if (v < -8388608.0) v = -8388608.0;
-  return (int32_t)v;
-}
+static inline int32_t ToDsp24(double x) { return kernamp::ToDsp24(x, k24BitScale); }   // Dsp24.h: NaN = 0
 
 static inline sample FromDsp24(int32_t v, double gain)
 {
@@ -146,7 +140,12 @@ KernAmp::KernAmp(const InstanceInfo& info)
 {
   // NOTE: nothing heavy here -- no DSP, no threads, never throws (scanner safety).
   kernamp::LoadConfig(mConfig);   // best-effort; leaves mConfig empty if no file yet
+  // starred rigs live in config.json (the rig files' own "Favourite" text is an owner name, see RackEngine::rigInfo)
+  mRack.SetFavourites(mConfig.favouriteRigs,
+    [this](const std::string& favs) { mConfig.favouriteRigs = favs; kernamp::SaveConfig(mConfig); });
   mConfigLoadedOnce = true;
+  mIrBuf.resize(8192);
+  mIrBuf2.resize(8192);   // the IR stage's scratch: sized here so the audio thread rarely has to grow it (ApplyIr)
 
   // Parameters (host automation + MIDI map come for free). Continuous ones display as 0..100 %
   // and map to the NRPN 14-bit range; Cabinet is a bypass toggle. Defaults are neutral -- they are
@@ -270,7 +269,19 @@ KernAmp::KernAmp(const InstanceInfo& info)
       IText(13.f, IColor(255, 200, 204, 210), nullptr, EAlign::Near)), kCtrlStatus);
 
     // Rig manager: the rig folder as a list over the rack panel (Rig Manager button toggles it)
-    auto* rigMgr = new kernamp::RigManagerView(b.GetFromTop(kernamp::RackPanel::kH), mRack, [this]() { RedrawPanel(); });
+    auto* rigMgr = new kernamp::RigManagerView(b.GetFromTop(kernamp::RackPanel::kH), mRack, [this]() { RedrawPanel(); },
+      [this]() { return mConfig.rigLocations; },
+      [this](const std::string& locs) { mConfig.rigLocations = locs; kernamp::SaveConfig(mConfig); });
+    {
+      kernamp::LibraryHost host;
+      host.getIrLocations = [this]() { return mConfig.irLocations; };
+      host.setIrLocations = [this](const std::string& v) { mConfig.irLocations = v; kernamp::SaveConfig(mConfig); };
+      host.activeIr = [this]() { return ActiveIr(); };
+      host.loadIr = [this](const std::string& path) { return SetIr(path); };
+      host.getColumns = [this]() { return mConfig.libraryColumns; };
+      host.setColumns = [this](const std::string& v) { mConfig.libraryColumns = v; kernamp::SaveConfig(mConfig); };
+      rigMgr->SetHost(std::move(host));
+    }
     pGraphics->AttachControl(rigMgr, kCtrlRigMgr);
     rigMgr->Hide(true);
     // DSP info: firmware / program / engine / registers, over the panel (DSP Info button)
@@ -349,6 +360,127 @@ void KernAmp::ToggleRigManager()
 KernAmp::~KernAmp()
 {
   mRack.Release();
+  delete mIrPending.exchange(nullptr);
+  delete mIrRetired.exchange(nullptr);
+  delete mIrActive;
+  mIrActive = nullptr;
+  delete mIrOld;
+  mIrOld = nullptr;
+}
+
+// ---- impulse-response cabinet -----------------------------------------------------------------------------------------
+// 2026-12-11 (owner: "drag an IR ... and it loads"): the filter runs on the main output after the DSP, the Kemper cabinet is
+// switched off while it is used (a Kemper cabinet profile cannot be made from an IR, see IrConvolver.h). Choosing a rig's
+// cabinet (library view: Use as Cabinet), or "Kemper Cabinet", takes the IR out again and gives the cabinet its previous state.
+void KernAmp::CollectIr()
+{
+  delete mIrRetired.exchange(nullptr);
+}
+
+std::string KernAmp::SetIr(const std::string& path, bool remember)
+{
+  CollectIr();
+  const std::string before = ActiveIr();
+  std::unique_ptr<IrSlot> slot(new IrSlot);
+  if (!path.empty())
+  {
+    kernamp::IrData ir;
+    std::string err;
+    // the DSP's output is at the host's rate once resampled (HostRate); the filter is made for that rate
+    if (!kernamp::LoadIr(path, mHostSampleRate > 0 ? mHostSampleRate : GetSampleRate(), ir, err)) return err.empty() ? "cannot read it" : err;
+    slot->conv.reset(new kernamp::IrConvolver(ir.taps));
+    slot->path = path;
+  }
+  if (before.empty() && !path.empty())   // the Kemper cabinet goes off, and comes back to this value on clearing
+  {
+    mIrPrevCabinet = GetParam(kCabinet)->Value() > 0.5 ? 1 : 0;
+    MirrorWrite(kParamNRPN[kCabinet], 0);
+  }
+  else if (!before.empty() && path.empty())
+    MirrorWrite(kParamNRPN[kCabinet], mIrPrevCabinet);
+  {
+    std::lock_guard<std::mutex> g(mIrMutex);
+    mIrPath = path;
+  }
+  mIrEnforcedRig = mRack.Settings().rigPath;
+  delete mIrPending.exchange(slot.release());   // a filter the audio thread never took is simply replaced
+  mIrRate = mHostSampleRate;
+  if (remember) { mConfig.irSelected = path; kernamp::SaveConfig(mConfig); }
+  SyncPanelFromParams();
+  RedrawPanel();
+  return std::string();
+}
+
+void KernAmp::EnforceIrCabinet()
+{
+  CollectIr();
+  if (!mIrRestored)   // a new instance: the IR the library view last chose (config.json is the default, as for rigs)
+  {
+    mIrRestored = true;
+    mIrRestorePath = mConfig.irSelected;
+  }
+  if (mIrRestorePath != "\x01")
+  {
+    const std::string want = mIrRestorePath;
+    mIrRestorePath = "\x01";   // handled (whatever the outcome: an IR file that is gone must not be retried every tick)
+    if (want.empty() && !ActiveIr().empty()) SetIr("", false);   // the project says: Kemper cabinet
+    else if (!want.empty() && ActiveIr().empty() && std::ifstream(want, std::ios::binary).good())
+    {
+      if (SetIr(want, false).empty()) mIrPrevCabinet = 1;
+    }
+  }
+  // the host rate changed since the filter was made: build it again (the same file, the cabinet switch untouched)
+  if (!ActiveIr().empty() && mHostSampleRate > 0 && std::fabs(mHostSampleRate - mIrRate) > 0.5) SetIr(ActiveIr(), false);
+  if (ActiveIr().empty() || mRack.GetStatus() != kernamp::RackEngine::kReady || !mRack.PendingRig().empty()) return;
+  const std::string& rig = mRack.Settings().rigPath;
+  if (rig == mIrEnforcedRig) return;   // the same rig: whatever the user did with the CABINET switch since stays
+  mIrEnforcedRig = rig;
+  if (GetParam(kCabinet)->Value() > 0.5) MirrorWrite(kParamNRPN[kCabinet], 0);
+}
+
+void KernAmp::ApplyIr(sample** outputs, int nOut, int nFrames)
+{
+  // A fade from the old cabinet (an IR, or the Kemper cabinet = null) to the new one takes ~20 ms; a filter that arrives
+  // while one is fading waits in mIrPending until it is done.
+  const int fadeLen = std::max(1, (int)((mHostSampleRate > 0 ? mHostSampleRate : 44100.0) * 0.020));
+  if (!mIrFading && !mIrOld && !mIrRetired.load(std::memory_order_acquire) && mIrPending.load(std::memory_order_acquire))
+    if (IrSlot* p = mIrPending.exchange(nullptr))
+    {
+      mIrOld = mIrActive;
+      mIrActive = p;
+      mIrFading = true;
+      mIrFadePos = 0;
+    }
+  if (!mIrActive && !mIrOld) return;
+  if (nOut < 1) return;
+  if ((int)mIrBuf.size() < nFrames) mIrBuf.resize((size_t)std::max(nFrames, 8192));
+  if ((int)mIrBuf2.size() < nFrames) mIrBuf2.resize((size_t)std::max(nFrames, 8192));
+  kernamp::IrConvolver* nc = mIrActive ? mIrActive->conv.get() : nullptr;
+  kernamp::IrConvolver* oc = mIrFading && mIrOld ? mIrOld->conv.get() : nullptr;
+  if (!nc && !oc) { if (mIrFading) { mIrFading = false; } }
+  else
+  {
+    const int chans = nOut > 1 ? 2 : 1;
+    for (int c = 0; c < chans; ++c)
+    {
+      for (int s = 0; s < nFrames; ++s) mIrBuf[(size_t)s] = (double)outputs[c][s];
+      kernamp::ProcessIrBlock(oc, nc, mIrFading, c, mIrBuf.data(), mIrBuf2.data(), nFrames, mIrFadePos, fadeLen);
+      for (int s = 0; s < nFrames; ++s) outputs[c][s] = (sample)mIrBuf[(size_t)s];
+    }
+    for (int c = 2; c < nOut; ++c)   // more than two outputs: the right channel's signal, as the DSP path writes it
+      for (int s = 0; s < nFrames; ++s) outputs[c][s] = outputs[1][s];
+  }
+  if (mIrFading)
+  {
+    mIrFadePos += nFrames;
+    if (mIrFadePos >= fadeLen) mIrFading = false;
+  }
+  // the old filter goes back to the UI thread once the fade is over (and only when that hand-over slot is free)
+  if (!mIrFading && mIrOld && !mIrRetired.load(std::memory_order_acquire))
+  {
+    mIrRetired.store(mIrOld, std::memory_order_release);
+    mIrOld = nullptr;
+  }
 }
 
 // The VST3 wrapper builds its own parameter objects (what the host reads with getParamNormalized, shows,
@@ -487,9 +619,10 @@ bool KernAmp::ConstrainEditorResize(int& w, int& h) const
 // UnserializeState returns.
 namespace {
 constexpr int32_t kStateMagic = 0x5A504832;   // "ZPH2"
-constexpr int32_t kStateVersion = 4;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
+constexpr int32_t kStateVersion = 5;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
                                               // something (1538); before, its saved value is not a choice;
                                               // 4: + the Live Mode parameter (kNumParams params; before: 10)
+                                              // 5: + the impulse-response cabinet (its path, after the params)
 constexpr int kPreLiveStateParams = 10;       // kGain .. kTempoSync, the layout before kLiveMode
 constexpr int kLegacyStateParams = 9;         // kGain .. kOutputGain, the layout before kTempoSync
 }
@@ -513,7 +646,10 @@ bool KernAmp::SerializeState(IByteChunk& chunk) const
       chunk.Put(&n);
       chunk.Put(&v);
     }
-  return SerializeParams(chunk);
+  if (!SerializeParams(chunk)) return false;
+  const std::string ir = ActiveIr();
+  chunk.PutStr(ir.c_str());   // version 5: the impulse-response cabinet ("" = the Kemper cabinet)
+  return true;
 }
 
 int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
@@ -624,6 +760,17 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
     }
     OnParamReset(kPresetRecall);
     LEAVE_PARAMS_MUTEX
+  }
+  // version 5: the impulse-response cabinet the project used. It replaces the config default for this instance
+  // (mIrRestored); the file is loaded in OnIdle, on the UI thread, once the host rate is known. The Cabinet parameter was
+  // saved as off while it was in use, so "back to the Kemper cabinet" must restore ON, not that saved value.
+  mIrRestored = true;
+  mIrRestorePath.clear();
+  if (version >= 5 && pos >= 0)
+  {
+    WDL_String ir;
+    const int p2 = chunk.GetStr(ir, pos);
+    if (p2 >= 0) { pos = p2; mIrRestorePath = ir.Get(); }
   }
   // Before state version 3 the Cabinet parameter sent the cabinet Type (1536), which changes nothing, so the
   // value saved for it was never a choice -- mostly the constructor's "off". Restored as is it would now switch
@@ -974,6 +1121,7 @@ void KernAmp::OnIdle()
 {
   mSender.TransmitData(*this);   // push analyzer data + run the FFT (main thread)
 #if IPLUG_EDITOR
+  EnforceIrCabinet();
   UpdateStatusText();
   SyncPanelFromParams();
   // host tempo -> the panel model (and back over a tempo edited by hand); the DSP already has it
@@ -1167,6 +1315,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         if (nOut > 1) outputs[1][s] = snd;
       }
     }
+    if (!profIo) ApplyIr(outputs, nOut, nFrames);   // PROFILER mode: output R is the Send, no cabinet to replace
     AccumulateOutput(outputs, nOut, nFrames);
     FeedAnalyzer(inputs, outputs, nIn, nFrames);
     return;
@@ -1215,6 +1364,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         if (nOut > 1) outputs[1][s] = snd;
       }
     }
+    if (!profIo) ApplyIr(outputs, nOut, nFrames);
     AccumulateOutput(outputs, nOut, nFrames);
     mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
     return;
@@ -1273,6 +1423,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       if (nOut > 1) outputs[1][s] = snd;
     }
   }
+  if (!profIo) ApplyIr(outputs, nOut, nFrames);
   AccumulateOutput(outputs, nOut, nFrames);
   mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
 }

@@ -772,9 +772,31 @@ void RackEngine::SetRigFilter(int code) {
 }
 
 void RackEngine::SetRigSort(int code) {
-  if (code < 0 || code > 9) return;
+  if (code < 0 || code > 140) return;   // 0..9 the device's sort list; 20.. the library view's extra columns (key = 10 + string id)
   m_sort = code;
   updateBrowseTabs();
+}
+
+void RackEngine::SetFavourites(const std::string& joined, std::function<void(const std::string&)> onChange) {
+  m_favs.clear();
+  size_t a = 0;
+  while (a <= joined.size()) {
+    size_t b = joined.find('|', a);
+    if (b == std::string::npos) b = joined.size();
+    if (b > a) m_favs.insert(joined.substr(a, b - a));
+    a = b + 1;
+  }
+  m_onFavs = std::move(onChange);
+}
+
+void RackEngine::ToggleFavourite(const std::string& path) {
+  if (!m_favs.erase(path)) m_favs.insert(path);
+  if (m_onFavs) {
+    std::string s;
+    for (const auto& f : m_favs) s += (s.empty() ? "" : "|") + f;
+    m_onFavs(s);
+  }
+  updateBrowseTabs();   // the Favourites filter may now list a different set
 }
 
 const RackEngine::RigInfo& RackEngine::rigInfo(const std::string& path) const {
@@ -790,11 +812,19 @@ const RackEngine::RigInfo& RackEngine::rigInfo(const std::string& path) const {
   if (m_fw.loaded() && got && LooksLikeKipr(bytes) && ParseKipr(bytes, rig, err)) {
     std::string cab;
     for (const auto& kv : rig.strings) {
+      if (!kv.second.empty()) info.str[kv.first] = kv.second;
       const std::string p = m_fw.stringParam(kv.first);
       if (p == "Patch/Name" && !kv.second.empty()) info.name = kv.second;
       else if (p == "Patch/Tag/Author") info.author = kv.second;
       else if (p == "Patch/Tag/Date") info.date = kv.second;
-      else if (p == "Patch/Tag/Favourite") info.favourite = !kv.second.empty() && kv.second != "0";
+      else if (p == "Patch/Tag/Comment") info.comment = kv.second;
+      // 2026-12-11: "Patch/Tag/Favourite" is NOT a flag. In the 363 factory rigs of 14.2.2 it holds a person's name in 176
+      // of them ("M Britt", "Uwe Bossert", "Kemper"...); the firmware's own comment (Shared.xml, "MyRig handling") says the
+      // device writes the *owner name* there to mark "My Rigs", and the erase-all dialog lists "Favorites" and "My Rigs"
+      // as two separate kinds. The old test (any non-empty text) put a star on about half the factory rigs and made the
+      // Favourites filter show them. Only a literal flag value counts here; the name is kept for a future "My Rigs"
+      // filter (needs the device owner name, which KernAmp does not store yet).
+      else if (p == "Patch/Tag/Favourite") { info.owner = kv.second; info.favourite = (kv.second == "1"); }
       else if (p == "Stack/Amp/NameTag") info.amp = kv.second;
       else if (p == "Stack/Cabinet/NameTag") cab = kv.second;
     }
@@ -815,8 +845,8 @@ std::vector<std::string> RackEngine::BrowseList() const {
   files.erase(std::remove_if(files.begin(), files.end(), [&](const std::string& f) {
     const RigInfo& r = rigInfo(f);
     switch (m_filter) {
-      case 1: return !r.favourite;
-      case 2: return r.favourite;
+      case 1: return !IsFavourite(f);
+      case 2: return IsFavourite(f);
       case 4: return lower(r.author) != author;
       case 6: return r.category != 2;
       case 7: return r.category != 3;
@@ -834,7 +864,13 @@ std::vector<std::string> RackEngine::BrowseList() const {
       case 2: c = ra.date.compare(rb.date); break;   // "YYYY-MM-DD hh:mm"
       case 3: c = lower(ra.amp).compare(lower(rb.amp)); break;
       case 4: c = ra.gain < rb.gain ? -1 : ra.gain > rb.gain ? 1 : 0; break;
-      default: break;
+      default:
+        if (key >= 10) {   // a library-view column: key = 10 + the string id of the file's text (see RigManagerView's kExtraCols)
+          const auto ia = ra.str.find(key - 10), ib = rb.str.find(key - 10);
+          const std::string sa = ia == ra.str.end() ? std::string() : lower(ia->second), sb = ib == rb.str.end() ? std::string() : lower(ib->second);
+          c = sa.compare(sb);
+        }
+        break;
     }
     if (desc) c = -c;
     if (c == 0) c = lower(ra.name).compare(lower(rb.name)) * (key == 0 && desc ? -1 : 1);
@@ -1001,6 +1037,7 @@ void RackEngine::SelectRig(const std::string& path, bool debounce) {
 }
 
 std::string RackEngine::browseFolder() const {
+  if (!m_browseDir.empty()) return m_browseDir;
   const std::string& p = !IsFilePath(m_settings.rigPath) ? m_browseRig : m_settings.rigPath;
   const size_t sep = p.find_last_of("\\/");
   return sep == std::string::npos ? std::string() : p.substr(0, sep);
@@ -1287,6 +1324,150 @@ bool RackEngine::DeleteRig(std::string* movedTo) {
   m_rigInfo.erase(m_settings.rigPath);
   if (movedTo) *movedTo = to;
   if (!next.empty()) SelectRig(next);
+  return true;
+}
+
+// ---- library file management --------------------------------------------------------------------------
+
+namespace {
+bool moveToTrash(const std::string& path, std::string* to) {
+  const size_t sep = path.find_last_of("\\/");
+  const std::string dir = sep == std::string::npos ? "." : path.substr(0, sep);
+  const std::string file = sep == std::string::npos ? path : path.substr(sep + 1);
+  const size_t dot = file.find_last_of('.');
+  makeDir(dir + "/Trash");
+  const std::string dst = uniquePath(dir + "/Trash", dot == std::string::npos ? file : file.substr(0, dot),
+                                     dot == std::string::npos ? std::string() : file.substr(dot));
+  if (std::rename(path.c_str(), dst.c_str()) != 0) return false;
+  if (to) *to = dst;
+  return true;
+}
+}  // namespace
+
+RackEngine::FileResult RackEngine::TrashRigFile(const std::string& path) {
+  FileResult r;
+  if (!fileExists(path)) { r.error = "the file is gone"; return r; }
+  std::string next;
+  if (path == m_settings.rigPath) {   // the loaded rig: move on to its neighbour, like DeleteRig
+    const auto list = BrowseList();
+    auto it = std::find(list.begin(), list.end(), path);
+    if (it != list.end()) { if (it + 1 != list.end()) next = *(it + 1); else if (it != list.begin()) next = *(it - 1); }
+  }
+  std::string to;
+  if (!moveToTrash(path, &to)) { r.error = "cannot move " + path + " to its Trash folder"; return r; }
+  m_rigInfo.erase(path);
+  if (m_favs.erase(path) && m_onFavs) { std::string s; for (const auto& f : m_favs) s += (s.empty() ? "" : "|") + f; m_onFavs(s); }
+  if (!next.empty()) SelectRig(next);
+  r.ok = true;
+  r.path = to;
+  return r;
+}
+
+RackEngine::FileResult RackEngine::NewRigFolder(const std::string& parent, const std::string& name) {
+  FileResult r;
+  const std::string n = safeName(name);
+  if (parent.empty() || name.empty()) { r.error = "no name"; return r; }
+  const std::string p = parent + "/" + n;
+  if (fileExists(p)) { r.error = "\"" + n + "\" exists already"; return r; }
+  makeDir(p);
+  r.ok = true;
+  r.path = p;
+  return r;
+}
+
+RackEngine::FileResult RackEngine::CopyRigFile(const std::string& path, const std::string& destDir, bool move) {
+  FileResult r;
+  std::vector<uint8_t> bytes;
+  KiprRig rig;
+  std::string err;
+  if (!readFile(path, bytes) || !LooksLikeKipr(bytes) || !ParseKipr(bytes, rig, err)) { r.error = "not a readable rig file"; return r; }
+  std::string dir, stem, ext;
+  splitPath(path, dir, stem, ext);
+  if (move && dir == destDir) { r.ok = true; r.path = path; return r; }   // already there
+  const std::string to = uniquePath(destDir, stem, ext);
+  if (!writeFile(to, bytes)) { r.error = "cannot write " + to; return r; }
+  if (move) {
+    // the copy is on disk before the original goes (to its Trash, so it can be had back)
+    if (path == m_settings.rigPath) SelectRig(to, false);
+    std::string t;
+    if (!moveToTrash(path, &t)) { r.error = "copied to " + to + " but cannot remove the original"; r.path = to; return r; }
+    m_rigInfo.erase(path);
+    if (m_favs.erase(path)) { m_favs.insert(to); if (m_onFavs) { std::string s; for (const auto& f : m_favs) s += (s.empty() ? "" : "|") + f; m_onFavs(s); } }
+  }
+  r.ok = true;
+  r.path = to;
+  return r;
+}
+
+RackEngine::FileResult RackEngine::EditRigFileInfo(const std::string& path, const std::string& name, const std::string& author,
+                                                   const std::string& comment) {
+  FileResult r;
+  std::vector<uint8_t> bytes, out;
+  KiprRig rig;
+  std::string err;
+  if (!readFile(path, bytes) || !LooksLikeKipr(bytes) || !ParseKipr(bytes, rig, err)) { r.error = "not a readable rig file"; return r; }
+  // WriteKipr only replaces strings the file already has (string ids 1 / 2 / 4: Patch/Name, Tag/Author, Tag/Comment)
+  std::map<int, std::string> edits;
+  const struct { int id; const std::string* text; const char* label; } fields[] = {{1, &name, "name"}, {2, &author, "author"}, {4, &comment, "comment"}};
+  for (const auto& f : fields) {
+    auto it = rig.strings.find(f.id);
+    const std::string cur = it == rig.strings.end() ? std::string() : it->second;
+    if (*f.text == cur) continue;
+    if (it == rig.strings.end()) { r.error = std::string("this file has no ") + f.label + " tag to change"; return r; }
+    edits[f.id] = *f.text;
+  }
+  if (edits.empty()) { r.ok = true; r.path = path; return r; }
+  if (!WriteKipr(bytes, {}, edits, out, err)) { r.error = err; return r; }
+  std::string dir, stem, ext;
+  splitPath(path, dir, stem, ext);
+  makeDir(dir + "/Trash");
+  if (!writeFile(uniquePath(dir + "/Trash", stem + " " + timestamp(), ext), bytes)) { r.error = "cannot write the backup in Trash"; return r; }
+  if (!writeFile(path, out)) { r.error = "cannot write " + path; return r; }
+  m_rigInfo.erase(path);
+  r.ok = true;
+  r.path = path;
+  return r;
+}
+
+RackEngine::FileResult RackEngine::RenameRigFile(const std::string& path, const std::string& newName) {
+  FileResult r;
+  if (newName.empty()) { r.error = "no name"; return r; }
+  std::vector<uint8_t> bytes, out;
+  KiprRig rig;
+  std::string err;
+  if (!readFile(path, bytes) || !LooksLikeKipr(bytes) || !ParseKipr(bytes, rig, err)) { r.error = "not a readable rig file"; return r; }
+  std::string dir, stem, ext;
+  splitPath(path, dir, stem, ext);
+  out = bytes;
+  if (rig.strings.count(1) && rig.strings[1] != newName && !WriteKipr(bytes, {}, {{1, newName}}, out, err)) { r.error = err; return r; }
+  std::string to = path;
+  if (safeName(newName) != stem) to = uniquePath(dir, safeName(newName), ext);
+  makeDir(dir + "/Trash");
+  if (!writeFile(uniquePath(dir + "/Trash", stem + " " + timestamp(), ext), bytes)) { r.error = "cannot write the backup in Trash"; return r; }
+  if (!writeFile(to, out)) { r.error = "cannot write " + to; return r; }
+  if (to != path) {
+    std::remove(path.c_str());   // the old version is in Trash already
+    if (path == m_settings.rigPath) SelectRig(to, false);
+    if (m_favs.erase(path)) { m_favs.insert(to); if (m_onFavs) { std::string s; for (const auto& f : m_favs) s += (s.empty() ? "" : "|") + f; m_onFavs(s); } }
+  }
+  m_rigInfo.erase(path);
+  m_rigInfo.erase(to);
+  r.ok = true;
+  r.path = to;
+  return r;
+}
+
+bool RackEngine::UseRigPart(const std::string& srcPath, bool amp) {
+  std::vector<uint8_t> base, src, out;
+  if (IsPreviewPath(m_settings.rigPath)) base = m_previewBytes;
+  else if (IsFilePath(m_settings.rigPath)) readFile(m_settings.rigPath, base);
+  std::string err;
+  if (base.empty() || !LooksLikeKipr(base)) { notice("Rig", "Load a rig first"); return false; }
+  if (!readFile(srcPath, src) || !LooksLikeKipr(src)) { notice("Rig", "Cannot read that file"); return false; }
+  if (!ComposeRig(base, amp ? src : std::vector<uint8_t>(), amp ? std::vector<uint8_t>() : src, out, err)) { notice("Rig", err); return false; }
+  if (PreviewRig(out).empty()) { notice("Rig", "That rig does not load"); return false; }
+  const std::string& nm = rigInfo(srcPath).name;
+  ShowKnobValue(amp ? "Amp from" : "Cabinet from", nm);
   return true;
 }
 

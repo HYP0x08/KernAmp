@@ -12,6 +12,10 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   [Zamphenom](https://github.com/andrezaiats/zamphenom) 的 fork，2026-12-07 改名 KernAmp（插件 ID 换成 `'Kern'` / `'KAmp'`，
   配置目录换成 `KernAmp/`，读不到时读旧的 `Zamphenom/config.json`；环境变量前缀 `KERNAMP_`）。文件头保留原作者的版权行。
   下面的记录里 2026-12-07 之前的日期属于改名前，那时的名字、路径（`vst/Zamphenom`、`zamphenom_*`、`ZAMPHENOM_*`）已统一替换。
+  2026-12-09 至 2026-12-11 工作副本里曾改名 Verner（插件 ID `'Vrnr'` / `'Vern'`），从未提交或发布；2026-12-11 所有者决定改回 KernAmp，
+  因为改动要贡献回这个项目：目录、文件、类 / 命名空间、环境变量、插件 ID 都回到 HEAD 的写法。在那几天里存过设置的 `Verner/config.json`
+  仍作为最后一个回退被读取（`GetVernerConfigPath`；路径里的旧名字是有意写的）。
+  **这是在没有 Mac / 宿主构建的情况下做的**：改回后的构建、`KernAmp.vst3` 加载都没验证。
 
 - 语言：C++17（引擎/插件），Python 3 标准库（`tools/` 下的固件/音色工具）
 - 构建：CMake ≥ 3.15
@@ -290,6 +294,22 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   STORE 键：Replace（旧文件移到 `<音色目录>/Trash`）或 Store New Rig；音色页软键 3 Delete（先确认，移到 Trash）、软键 4
   Store Snapshot（`<音色目录>/Snapshots`）。按键 / 对话框文字从 profiler.bin 按 14.2.1 偏移读取（`ArmDisplay::UiText`）。
   UNDO / REDO 记录面板上的参数改动（同一参数 1.5 s 内的连续改动算一步）。`rack_e2e` 在临时目录里测这些操作，不碰原文件。
+- **Rig Manager 资源库视图**（2026-12-11，所有者要求"像 Rig Manager 那样点文件夹切换"；只做了无界面部分的测试，界面本身没有构建）：左侧是资源库树
+  （`panel/RigLibrary`：位置 = 导入 kaos.bin 导出的 `<fwDir>/Rigs`（"Factory Rigs"）+ 用户用 "Add Folder..." 加的文件夹，存进 config.json 的
+  `rigLocations`，用 '|' 连接；右键已加的位置 = 从列表移除，不删磁盘上的任何东西；下面是子文件夹，跳过隐藏、Trash、Snapshots、Performances、Segments），
+  点一个文件夹右边就显示它的音色。`RackEngine::SetBrowseFolder` 让"显示哪个文件夹"和"当前音色在哪个文件夹"分开：以前浏览器总是当前音色所在的文件夹，
+  从别处加载一个音色就回不到出厂音色了。验证：`rig_library_test`（不需要固件）；`RigManagerView` 在 Linux 上无法编译（没有 iPlug2），
+  要在 Mac 上构建并走一遍界面测试（`rigmgr`）。STORE / 快照 / MIDI 程序变更 / Import Folder 的目标文件夹现在是树里选的文件夹（`browseFolder()`），没有单独验证。
+- **库视图里的收藏、文件管理、信息编辑、只换 Amp / 只换箱体**（2026-12-11，所有者要求；后端有测试，`RigManagerView` 的界面部分只在 Linux 上用 iPlug2 头文件做过语法检查，**没有在 Mac 上构建、没走过界面测试**）：
+  - **收藏**：`Patch/Tag/Favourite` **不是开关**，出厂 363 个音色里 176 个存的是机主姓名（固件 Shared.xml 注释："MyRig handling: Patch/Tag/Favourite set to owner name"），以前把任何非空值当收藏是错的。现在文件里只有文字正好是 "1" 才算收藏，原文放在 `RigInfo::owner`；KernAmp 自己的收藏列表存进 `config.json` 的 `favouriteRigs`（'|' 连接的完整路径），`RackEngine::ToggleFavourite / IsFavourite`，列表第一列是星，筛选 Favourites 用它。
+  - **文件管理**（`RackEngine`：`RenameRigFile`、`EditRigFileInfo`（名称 / 作者 / 注释，字符串 id 1 / 2 / 4，文件里没有该字符串时拒绝而不新增）、`CopyRigFile`（复制 / 移动 / 同文件夹复制 = 重名自动编号）、`TrashRigFile`、`NewRigFolder`）：改动前的旧文件进 `<文件夹>/Trash`，从不直接删。出厂文件夹（`<fwDir>/Rigs`）里拖出去一律是复制。视图里：右键音色 = 菜单（Use as Amp / Cabinet、Edit Info、Rename、收藏、Duplicate、Copy / Move to Folder、Move to Trash），Cmd / Ctrl 点击加减选，Shift 点击选范围，拖到左侧文件夹 = 移动（Alt = 复制），Delete 键 = 进 Trash，右键文件夹 = New Folder / 从资源库移除（只移出列表，不删文件）。
+  - **Amp / 箱体分开**（`Kipr.cpp` 的 `ComposeRig`，`RackEngine::UseRigPart`）：amp 部分 = 字符串 0x10–0x1B、blob 0x10/0x11/0x21、参数 1280 + 17664–17673、func-6 单元 1280；箱体部分 = 字符串 0x20–0x2E、blob 0x20/0x31/0x41、参数 1536 + 17920–17929、func-6 单元 1536（依据 ProfMIDI.xml）。音色里其余部分（Tonestack 1408、输入 1152、效果、名称）不动。组合是按事件键**就地替换**，不改顺序，结果作为不存盘的预览音色加载（`preview:<n>`，换音色无缝），所以只有 Store New Rig；面板上还没存的改动不会带进组合。验证：`kipr_compose_test`（合成音色 + 用 `<音色目录>` 参数跑 363 个出厂音色：363 个"自己换自己"逐字节相同，363 个交叉组合的 amp / 箱体 / 其余各块都对）；`kernamp_render` 渲染：干净音色换成 6505 #2 的 amp 后电平 −20.3 dBFS、质心 1793 → 2374 Hz，只换箱体 −18.4 dBFS / 703 Hz（只是确认声音确实变了，没有和真机 A/B）。`rig_files_test`（不需要固件）测收藏 / 编辑 / 重命名 / 复制移动 / Trash / 新建文件夹。
+  - **列选择、IR 文件夹与 IR 箱体、Finder 拖放**（2026-12-11，所有者要求；**只在 Linux 上测过无界面部分，iPlug2 / KernAmp.cpp 没在 Mac 上构建过，界面没点过**）：
+    - 列：右键列标题 = 列菜单（`RigManagerView` 的 `kCols`：前 5 个是原有的，其余是 Rig Manager 列菜单里文件真的存了的：Amp Manufacturer / Model / Model Year / Location、Channel、Pickup、Artist、Cab Manufacturer / Model / Location、Speaker Manufacturer / Model、Configuration、Mic Model / Mic Position、Comment；Name 不能隐藏）。额外列的排序键 = 10 + 文件字符串 id（`RigInfo::str`，`SetRigSort` 放宽到 ≤ 140）。显示的列存进 `config.json` 的 `libraryColumns`（排序键用 ',' 连接，空 = 默认 5 列）。Quality / Liquid Amp Model / My Rating 不在文件里，Instrument 是数字（Patch/Category1），都没做。
+    - IR 文件夹：左侧树在音色位置下面有 "IMPULSE RESPONSES" 小节（`LibraryNode::ir`，路径为空的一行是标题），"Add IR Folder..." 加文件夹（`config.json` 的 `irLocations`），保留文件夹结构，只列 .wav（`ListIrFiles`）；IR 列表列：名称 / 长度 / 采样率 / 声道（`ReadWavInfo` 只读头）。点击或 ↑↓ 载入，拖到 CABINET 块也行；"Kemper Cabinet" 按钮回到 Kemper 箱体。
+    - IR 箱体（`IrConvolver.{h,cpp}`，纯 std）：零延迟分块 FFT 卷积（块 128：第一块直接做，其余块在频域用 overlap-save，半谱），放在主输出、DSP 之后、`AccumulateOutput` 之前（三条路径：44.1 kHz 快速路径、重采样路径、线性回退），PROFILER 模式不处理（右输出是 Send）。IR 载入时重采样到宿主采样率（`Resampler`，去掉群延迟）、截到 1 s（最后 20 ms 余弦淡出）、按白噪声功率增益归一到 1（所以 IR 之间电平大致相当，和 Kemper 箱体之间不对齐）；单声道 IR 两个声道共用，立体声 IR 左 / 右分开。载入时 Kemper 箱体（NRPN 1538）关掉并记下原值，清除时恢复；换音色后（同一 IR）箱体若又开了会再关一次（`EnforceIrCabinet`，只在音色路径变化时）；在库里选"Use as Cabinet"会先清掉 IR。UI 线程建好滤波器经原子指针交给音频线程（`mIrPending` / `mIrRetired`，旧的在 UI 线程释放，音频线程不分配、不释放）；宿主采样率变化时在 `OnIdle` 里重建。工程状态版本 5（参数后面追加 IR 路径；新实例取 `config.json` 的 `irSelected`，工程状态里的覆盖它）。换 IR 的瞬间没有交叉淡化（会有一个小爆音，推测，没听过）。
+    - 验证：`ir_convolver_test`（不需要固件）：与直接卷积对比（长度 1…5000 抽头 × 块 1…4096，最大差 < 1e-9）、零延迟（delta IR 恒等、延迟 delta 恰好延迟）、立体声 / 单声道 / Reset / 就地处理、8 种 WAV 格式（8/16/24/32 位整数、32/64 位浮点、扩展头）、IR 载入的电平 / 淡出 / 48 → 44.1 kHz 重采样（delta 落在 100 ms 处 ±1 个样本）、静音 IR 被拒绝；1 s 立体声 IR 占 Linux aarch64 单核约 8 %。`rig_library_test` 加了 IR 文件夹扫描。**没做**：Mac / Windows 构建、界面点击走查（`rigmgr`）、拖放（Finder 拖入的 `OnDrop` 没有坐标，落到当前显示的文件夹）、真实宿主里听 IR、与 Kemper 箱体或真机的 A/B。
+  - **Kemper 箱体 profile 不能从 IR 生成**（blob 0x31 是 profiler 自己的 profile 数据，不是 FIR），所以 IR 是单独的卷积级。
 - Rig Manager（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
 - 其余按键：TYPE 按固件 `ClassicTypes`（96 种）切换效果，新效果用固件声明的参数默认值；COPY / PASTE 以模块的 ProfMIDI unit 为单位

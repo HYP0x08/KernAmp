@@ -26,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -118,6 +119,16 @@ class RackEngine {
   // show. Values are the firmware's "Repository/Rigs Filter" / "Repository/Rigs Sorter" codes.
   std::vector<std::string> BrowseList() const;
   std::string BrowseFolder() const { return browseFolder(); }   // the rig folder the browser shows
+  // The Rig Manager view's library tree: show this folder's rigs (UI thread). Loading a rig from the list then
+  // leaves the folder where it is -- before, the folder was always the current rig's own, so a rig loaded from
+  // another folder switched the browser to it and the factory rigs could not be reached again (2026-12-11).
+  // An empty path goes back to the current rig's folder.
+  void SetBrowseFolder(const std::string& dir) { m_browseDir = dir; }
+  // Favourites (2026-12-11): the rig files' own "Favourite" text is an owner name, not a flag (see rigInfo), so the star is
+  // KernAmp's own list: full rig paths, '|' joined, kept in config.json. `onChange` gets the new joined list after a toggle.
+  void SetFavourites(const std::string& joined, std::function<void(const std::string&)> onChange);
+  bool IsFavourite(const std::string& path) const { return m_favs.count(path) != 0 || Info(path).favourite; }
+  void ToggleFavourite(const std::string& path);
   int RigFilter() const { return m_filter; }
   int RigSort() const { return m_sort; }
   void CycleRigFilter();
@@ -131,8 +142,12 @@ class RackEngine {
     std::string name, author, date, amp;
     int gain = -1, category = 0;   // Stack/Amp/Gain, Patch/Category1 (1 guitar, 2 bass, 3 acoustic)
     bool favourite = false;
+    std::string comment;   // Patch/Tag/Comment
+    std::map<int, std::string> str;   // every string of the file by its id (amp 0x10.., cabinet 0x20..): the library view's extra columns
+    std::string owner;   // raw Patch/Tag/Favourite text: the owner name that marks "My Rigs", not a favourite flag
   };
   const RigInfo& Info(const std::string& path) const { return rigInfo(path); }
+  std::string RigComment(const std::string& path) const { return rigInfo(path).comment; }
 
   // Rig files (the plugin's equivalent of the device's rig pool, a folder of .kipr / .krig):
   // StoreRig writes the loaded rig with every panel edit since it was loaded -- over the file (the
@@ -142,6 +157,20 @@ class RackEngine {
   bool StoreRig(bool asNew, std::string* written = nullptr);
   bool StoreSnapshot(std::string* written = nullptr);
   bool DeleteRig(std::string* movedTo = nullptr);
+
+  // File management in the library view (2026-12-11): the same operations on any rig file, not just the loaded one.
+  // None of them deletes anything for good: a replaced or removed file goes to the <folder>/Trash of its folder. `path` of
+  // the result is the file as it is now (renamed / copied / moved); `error` says what failed.
+  struct FileResult { bool ok = false; std::string path, error; };
+  FileResult RenameRigFile(const std::string& path, const std::string& newName);   // the rig's name tag and its file name
+  FileResult EditRigFileInfo(const std::string& path, const std::string& name, const std::string& author,
+                             const std::string& comment);                           // tags only, the file name stays
+  FileResult CopyRigFile(const std::string& path, const std::string& destDir, bool move);   // also "Export" to any folder
+  FileResult TrashRigFile(const std::string& path);                                 // -> <folder>/Trash
+  FileResult NewRigFolder(const std::string& parent, const std::string& name);
+  // The current rig with its amp (or cabinet) replaced by the one in the rig file `srcPath`: everything else stays, and the
+  // result plays as an unsaved rig (like a Rig Manager preview; STORE saves it as a new file). See ComposeRig.
+  bool UseRigPart(const std::string& srcPath, bool amp);
   // Copies every rig (.kipr / .krig, also in folders below) from `srcDir` into the rig folder; see the .cpp.
   struct ImportResult { int imported = 0, skipped = 0, failed = 0; std::string error; };
   ImportResult ImportRigFolder(const std::string& srcDir);
@@ -494,11 +523,14 @@ class RackEngine {
   bool storeSlotTo(int bankId, int slot, std::string* what);   // StoreSlot / StoreRigToSlot
   PerformanceLibrary m_perfLib;
   int m_perfIndex = 0, m_perfSlot = 0;
+  std::string m_browseDir;            // chosen in the library tree; empty = the current rig's folder
   std::string m_browseRig;            // the last rig file loaded (to return to from performance mode)
 
   const RigInfo& rigInfo(const std::string& path) const;
   void updateBrowseTabs();
   mutable std::map<std::string, RigInfo> m_rigInfo;
+  std::set<std::string> m_favs;
+  std::function<void(const std::string&)> m_onFavs;
   int m_filter = 0, m_sort = 1;   // all rigs, sorted by name
 
   enum class Dlg { None, ConfirmDelete, StoreChoice, StoreSlot, Notice };

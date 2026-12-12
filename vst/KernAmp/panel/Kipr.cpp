@@ -10,6 +10,7 @@
 #include "FirmwareUi.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 namespace kernamp {
@@ -346,6 +347,154 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
   out.push_back((uint8_t)(L >> 24)); out.push_back((uint8_t)(L >> 16)); out.push_back((uint8_t)(L >> 8)); out.push_back((uint8_t)L);
   out.insert(out.end(), track.begin(), track.end());
   out.insert(out.end(), b.begin() + (long)end, b.end());   // anything after the track
+  return true;
+}
+
+namespace {
+
+// one event of the track: its delta time and SysEx payload (without the F0 / length framing)
+struct KEvent { uint32_t delta; std::vector<uint8_t> payload; RigPart part; };
+
+RigPart classifyEvent(const std::vector<uint8_t>& p) {
+  if (p.size() < 9 || p[0] != 0x00 || p[1] != 0x20 || p[2] != 0x33) return RigPart::Other;
+  const int func = p[5];
+  if (func == 3) {   // <slot> <id_hi> <id_lo> <chars>
+    const int id = p[7] * 128 + p[8];
+    if (id >= 0x10 && id <= 0x1B) return RigPart::Amp;
+    if (id >= 0x20 && id <= 0x2E) return RigPart::Cabinet;
+  } else if (func == 4 && p.size() >= 9) {   // <slot> 00 <bank> ...
+    switch (p[8]) {
+      case 0x10: case 0x11: case 0x21: return RigPart::Amp;
+      case 0x20: case 0x31: case 0x41: return RigPart::Cabinet;
+      default: break;
+    }
+  } else if (func == 2 || func == 8) {
+    const int id = p[6] * 16384 + p[7] * 128 + p[8];
+    if (id == 1280 || (id >= 17664 && id < 17674)) return RigPart::Amp;
+    if (id == 1536 || (id >= 17920 && id < 17930)) return RigPart::Cabinet;
+  } else if (func == 6 && p.size() >= 12 && p[9] == 0x01) {   // 00 00 00 01 <unit_hi> <unit_lo> ... (file offsets 9..11)
+    const int id = p[10] * 128 + p[11];
+    if (id == 1280) return RigPart::Amp;
+    if (id == 1536) return RigPart::Cabinet;
+  }
+  return RigPart::Other;
+}
+
+// splits a .kipr: bytes up to and including the track length, the SysEx events, and what follows the last one
+bool splitKipr(const std::vector<uint8_t>& b, std::vector<uint8_t>& head, std::vector<KEvent>& ev, std::vector<uint8_t>& tail,
+               std::vector<uint8_t>& after, std::string& err) {
+  if (!LooksLikeKipr(b)) { err = "not a .kipr/.krig file (no KThd header)"; return false; }
+  size_t t = 0;
+  for (; t + 4 <= b.size(); ++t) if (b[t] == 'K' && b[t + 1] == 'T' && b[t + 2] == 'r' && b[t + 3] == 'k') break;
+  if (t + 8 > b.size()) { err = "no KTrk track"; return false; }
+  const size_t trackLen = ((size_t)b[t + 4] << 24) | ((size_t)b[t + 5] << 16) | ((size_t)b[t + 6] << 8) | b[t + 7];
+  const size_t start = t + 8, end = std::min(b.size(), start + trackLen);
+  head.assign(b.begin(), b.begin() + (long)t + 4);
+  after.assign(b.begin() + (long)end, b.end());
+  size_t i = start;
+  while (i < end) {
+    const size_t evStart = i;
+    KEvent e;
+    i = varlen(b, i, e.delta);
+    if (i >= end || b[i] != 0xF0) { tail.assign(b.begin() + (long)evStart, b.begin() + (long)end); break; }
+    ++i;
+    uint32_t n;
+    i = varlen(b, i, n);
+    if (n > end - i) { err = "truncated event"; return false; }
+    e.payload.assign(b.begin() + (long)i, b.begin() + (long)(i + n));
+    i += n;
+    e.part = classifyEvent(e.payload);
+    ev.push_back(std::move(e));
+  }
+  return true;
+}
+
+void putVarlenK(std::vector<uint8_t>& o, uint32_t v) {
+  uint8_t tmp[5];
+  int n = 0;
+  tmp[n++] = (uint8_t)(v & 0x7F);
+  while (v >>= 7) tmp[n++] = (uint8_t)(0x80 | (v & 0x7F));
+  while (n) o.push_back(tmp[--n]);
+}
+
+}  // namespace
+
+bool HasRigPart(const std::vector<uint8_t>& kipr, RigPart part) {
+  std::vector<uint8_t> head, tail, after;
+  std::vector<KEvent> ev;
+  std::string err;
+  if (!splitKipr(kipr, head, ev, tail, after, err)) return false;
+  for (const auto& e : ev) if (e.part == part) return true;
+  return false;
+}
+
+bool ComposeRig(const std::vector<uint8_t>& base, const std::vector<uint8_t>& ampFrom, const std::vector<uint8_t>& cabFrom,
+                std::vector<uint8_t>& out, std::string& err) {
+  std::vector<uint8_t> head, tail, after, h2, t2, a2;
+  std::vector<KEvent> ev, ampEv, cabEv;
+  if (!splitKipr(base, head, ev, tail, after, err)) return false;
+  auto sources = [&](const std::vector<uint8_t>& file, RigPart part, std::vector<KEvent>& dst, const char* what) {
+    if (file.empty()) return true;
+    std::vector<KEvent> all;
+    if (!splitKipr(file, h2, all, t2, a2, err)) return false;
+    for (auto& e : all) if (e.part == part) dst.push_back(std::move(e));
+    if (dst.empty()) { err = std::string("that file has no ") + what + " profile"; return false; }
+    return true;
+  };
+  const bool swapAmp = !ampFrom.empty(), swapCab = !cabFrom.empty();
+  if (!sources(ampFrom, RigPart::Amp, ampEv, "amp") || !sources(cabFrom, RigPart::Cabinet, cabEv, "cabinet")) return false;
+  std::vector<uint8_t> track;
+  auto emit = [&](const KEvent& e) {
+    putVarlenK(track, e.delta);
+    track.push_back(0xF0);
+    putVarlenK(track, (uint32_t)e.payload.size());
+    track.insert(track.end(), e.payload.begin(), e.payload.end());
+  };
+  // Events are replaced in place by key (function + id / bank / unit), so a rig keeps its own event order and composing a
+  // rig with its own amp and cabinet gives back the same bytes. A base event the source lacks is dropped; a source event
+  // the base lacks is written after the last event of that part (or at the end when the base had none).
+  auto keyOf = [](const KEvent& e) {
+    const auto& p = e.payload;
+    const int func = p[5];
+    long id = 0;
+    if (func == 3) id = p[7] * 128 + p[8];
+    else if (func == 4) id = p[8];
+    else if (func == 2 || func == 8) id = p[6] * 16384 + p[7] * 128 + p[8];
+    else if (func == 6) id = p[10] * 128 + p[11];
+    return (long)func * 1000000L + id;
+  };
+  struct Swap { bool on; std::vector<KEvent>* src; std::map<long, size_t> at; std::set<long> used; size_t lastBase = (size_t)-1; };
+  Swap sw[2] = {{swapAmp, &ampEv, {}, {}, (size_t)-1}, {swapCab, &cabEv, {}, {}, (size_t)-1}};
+  for (int k = 0; k < 2; ++k)
+    for (size_t j = 0; j < sw[k].src->size(); ++j) sw[k].at.emplace(keyOf((*sw[k].src)[j]), j);   // first of equal keys wins
+  for (size_t i = 0; i < ev.size(); ++i) {
+    if (ev[i].part == RigPart::Amp) sw[0].lastBase = i;
+    if (ev[i].part == RigPart::Cabinet) sw[1].lastBase = i;
+  }
+  for (size_t i = 0; i < ev.size(); ++i) {
+    const auto& e = ev[i];
+    const int k = e.part == RigPart::Amp ? 0 : e.part == RigPart::Cabinet ? 1 : -1;
+    if (k < 0 || !sw[k].on) { emit(e); continue; }
+    const long key = keyOf(e);
+    auto it = sw[k].at.find(key);
+    if (it != sw[k].at.end() && !sw[k].used.count(key)) {
+      KEvent z = (*sw[k].src)[it->second];
+      z.delta = e.delta;
+      emit(z);
+      sw[k].used.insert(key);
+    }
+    if (i == sw[k].lastBase)   // the rest of the source's part: events the base did not have
+      for (const auto& s : *sw[k].src) if (!sw[k].used.count(keyOf(s))) { KEvent z = s; z.delta = 0; emit(z); sw[k].used.insert(keyOf(s)); }
+  }
+  for (int k = 0; k < 2; ++k)   // a base without that part at all
+    if (sw[k].on && sw[k].lastBase == (size_t)-1)
+      for (const auto& s : *sw[k].src) { KEvent z = s; z.delta = 0; emit(z); }
+  track.insert(track.end(), tail.begin(), tail.end());
+  out = head;
+  const uint32_t L = (uint32_t)track.size();
+  out.push_back((uint8_t)(L >> 24)); out.push_back((uint8_t)(L >> 16)); out.push_back((uint8_t)(L >> 8)); out.push_back((uint8_t)L);
+  out.insert(out.end(), track.begin(), track.end());
+  out.insert(out.end(), after.begin(), after.end());
   return true;
 }
 
