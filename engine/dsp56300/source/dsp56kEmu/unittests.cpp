@@ -8449,6 +8449,7 @@ namespace dsp56k
 		doLoopWritesCode();
 		doLoopBodyInRegisters();
 		doLoopBodyInRegistersEquivalence();
+		doLoopMacKernelEquivalence();
 		blockOnExtensionWord();
 		dmaDelayedBlockTransfer();
 		dmaBlockTriggeredByRequest();
@@ -9122,6 +9123,118 @@ namespace dsp56k
 		}
 
 		setOption(previous);
+	}
+
+	/*	JitConfig::doLoopMacKernel must not change anything: the FIR tap loop mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0 runs with the
+		C++ kernel off and on (doLoopBodyInRegisters on both times) and the whole state afterwards - accumulators, X / Y, R / M,
+		LC / LA, SR, the instruction and cycle counters - has to be the same. Cases: counts across the kernel's 128-run blocks,
+		random and full-scale data (-1.0 * -1.0), a start value near either end of the accumulator so that partial sums leave
+		56 bits (the kernel declines, the plain loop sets V and L), modulo addressing, a scaling mode (declined), and a loop
+		whose X addresses would run below 0 (declined).
+	*/
+	void UnitTests::doLoopMacKernelEquivalence()
+	{
+		auto setOption = [this](const bool _on)
+		{
+			auto config = dsp.getJit().getConfig();
+			config.doLoopBodyInRegisters = true;
+			config.doLoopMacKernel = _on;
+			dsp.getJit().setConfig(config);
+		};
+
+		const auto previous = dsp.getJit().getConfig();
+
+		struct Case { TWord count; int data; int64_t aStart; TWord m0; TWord sr; TWord r0Offset; };
+		const int64_t top = (int64_t(1) << 55) - (int64_t(1) << 48);
+		const Case cases[] = {
+			{1, 0, 0, 0xffffff, 0, 0}, {2, 0, 0, 0xffffff, 0, 0}, {3, 1, 12345, 0xffffff, 0, 0},
+			{127, 0, 0, 0xffffff, 0, 0}, {128, 0, -98765, 0xffffff, 0, 0}, {129, 1, 0, 0xffffff, 0, 0},
+			{510, 0, 0, 0xffffff, 0, 0}, {510, 2, 0, 0xffffff, 0, 0}, {1000, 1, 0, 0xffffff, 0, 0},
+			{510, 2, top, 0xffffff, 0, 0},				// all products +1.0: overflows upwards, declined
+			{510, 3, -top, 0xffffff, 0, 0},				// all products -1.0: overflows downwards, declined
+			{300, 2, top - (int64_t(400) << 47), 0xffffff, 0, 0},	// close to the top but stays inside: checked run by run
+			{100, 0, 0, 0x0000ff, 0, 0},				// modulo 256 on r0: declined
+			{100, 0, 0, 0xffffff, SR_S1, 0},			// scaling up: declined
+			{100, 0, 0, 0xffffff, 0, 1000},				// r0 starts low, the reads would go below 0: declined
+		};
+
+		constexpr TWord yBase = 0x2000;
+		TWord codeBase = 0x500;
+		uint32_t seed = 1;
+		auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+
+		for(const auto& c : cases)
+		{
+			struct Result { int64_t a, b, x, y; TWord r0, r6, lc, la, sr; uint64_t instructions, cycles; };
+			Result results[2]{};
+			const uint32_t seedStart = seed;
+
+			for(int on = 0; on < 2; ++on)
+			{
+				setOption(on != 0);
+				dsp.resetHW();
+				seed = seedStart;
+
+				const TWord xTop = c.r0Offset ? 20 : 0x1800;
+				for(TWord i = 0; i <= c.count + 2; ++i)
+				{
+					TWord xv, yv;
+					switch(c.data)
+					{
+					case 0:  xv = rnd() & 0xffffff; yv = rnd() & 0xffffff; break;
+					case 1:  xv = (rnd() & 0x00ffff) | (i & 1 ? 0xff0000 : 0); yv = rnd() & 0x7fffff; break;
+					case 2:  xv = 0x800000; yv = 0x800000; break;	// -1.0 * -1.0 = +1.0
+					default: xv = 0x800000; yv = 0x7fffff; break;	// -1.0 * +0.99... = about -1.0
+					}
+					if(xTop >= i)
+						dsp.memory().set(MemArea_X, xTop - i, xv);
+					dsp.memory().set(MemArea_Y, yBase + i, yv);
+				}
+
+				dsp.regs().r[0].var = static_cast<int32_t>(xTop);
+				dsp.regs().r[6].var = static_cast<int32_t>(yBase);
+				dsp.set_m(0, c.m0);
+				dsp.regs().a.var = static_cast<int64_t>(static_cast<uint64_t>(c.aStart) << 8);
+				dsp.regs().b.var = 0x1234500;
+				dsp.regs().x.var = c.data == 2 ? 0x000000800000 : 0x00abcd123456;
+				dsp.regs().y.var = c.data == 2 ? 0x000000800000 : 0x00dcba654321;
+				dsp.regs().lc.var = 0x00abcd;
+				dsp.regs().la.var = 0x00dcba;
+				dsp.setSR(TReg24(static_cast<int32_t>((dsp.getSR().var & ~(SR_S0 | SR_S1)) | c.sr)));
+
+				TWord pc = codeBase;
+				pc = emitToMemory(0x060080 | ((c.count & 0xff) << 8) | (c.count >> 8), pc + 2, pc);	// do #count, one instruction
+				pc = emitToMemory(0xf0d0d2, 0, pc);							// mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0
+				const auto done = pc;
+				emitToMemory("nop", pc);
+
+				dsp.setPC(codeBase);
+				execUntil(done);
+
+				auto& res = results[on];
+				res.a = dsp.regs().a.var; res.b = dsp.regs().b.var;
+				res.x = dsp.regs().x.var; res.y = dsp.regs().y.var;
+				res.r0 = static_cast<TWord>(dsp.regs().r[0].var); res.r6 = static_cast<TWord>(dsp.regs().r[6].var);
+				res.lc = static_cast<TWord>(dsp.regs().lc.var); res.la = static_cast<TWord>(dsp.regs().la.var);
+				res.sr = static_cast<TWord>(dsp.getSR().var);
+				res.instructions = dsp.getInstructionCounter();
+				res.cycles = dsp.getCycles();
+
+				codeBase += 0x10;
+			}
+
+			const auto& r = results;
+			if(r[0].a != r[1].a || r[0].b != r[1].b || r[0].x != r[1].x || r[0].y != r[1].y || r[0].r0 != r[1].r0 || r[0].r6 != r[1].r6 ||
+				r[0].lc != r[1].lc || r[0].la != r[1].la || r[0].sr != r[1].sr || r[0].instructions != r[1].instructions || r[0].cycles != r[1].cycles)
+			{
+				LOG("doLoopMacKernel changes count " << c.count << " data " << c.data << ": a " << HEX(r[0].a) << " -> " << HEX(r[1].a)
+					<< " sr " << HEX(r[0].sr) << " -> " << HEX(r[1].sr) << " x " << HEX(r[0].x) << " -> " << HEX(r[1].x)
+					<< " r0 " << HEX(r[0].r0) << " -> " << HEX(r[1].r0) << " cycles " << r[0].cycles << " -> " << r[1].cycles);
+				verify(false);
+			}
+		}
+
+		dsp.getJit().setConfig(previous);
 	}
 
 	/*	JitConfig::doLoopBodyInRegisters must not change anything: for a set of single instruction loop bodies (ALU, shifts,

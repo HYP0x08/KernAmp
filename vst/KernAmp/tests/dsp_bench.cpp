@@ -8,6 +8,8 @@
 // machine without a DAW in the way. out.raw: the main output, interleaved L/R int32, for comparing two builds
 // bit for bit (an optimisation must not change it). It also lists the blocks above 100 % with their start frame.
 #include "panel/RackEngine.h"
+#include "disasm.h"
+#include "opcodes.h"
 
 #include <chrono>
 #include <cmath>
@@ -16,6 +18,9 @@
 #include <vector>
 
 using namespace kernamp;
+#ifdef KERNAMP_PERIPH_STATS
+namespace dsp56k { extern uint64_t g_periphMinSource[6], g_periphDelaySum[6], g_skipStats[6]; }
+#endif
 
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: dsp_bench <segDir> <unpack-dir> <rig.kipr> [seconds=10] [block=512] [out.raw]\n"); return 2; }
@@ -34,6 +39,12 @@ int main(int argc, char** argv) {
   e.EndBlock();
   const double warm = std::chrono::duration<double>(clk::now() - t0).count();
   if (e.GetStatus() != RackEngine::kReady) { fprintf(stderr, "engine not ready (status %d) %s\n", e.GetStatus(), e.Error().c_str()); return 1; }
+  size_t frame0 = 0;   // the measurement below covers the timed part only, not the boot and rig load
+  if (KemperCore* c = e.BeginBlock(true)) { c->resetMeasurement(); frame0 = c->frameCount(); }
+  e.EndBlock();
+#ifdef KERNAMP_PERIPH_STATS
+  for (int i = 0; i < 6; ++i) dsp56k::g_periphMinSource[i] = dsp56k::g_periphDelaySum[i] = dsp56k::g_skipStats[i] = 0;
+#endif
   std::vector<int32_t> in(block), l(block), r(block);
   FILE* raw = argc > 6 ? fopen(argv[6], "wb") : nullptr;
   std::vector<size_t> overFrames;   // start frame of each block above 100 % after the first second
@@ -74,5 +85,39 @@ int main(int argc, char** argv) {
   }
   printf("emulated %.0f MIPS, %llu idle-loop skips, frames %llu, rig loaded at %llu\n", d.mips, (unsigned long long)d.spinSkips,
          (unsigned long long)d.frames, (unsigned long long)d.rigLoadedFrame);
+  if (KemperCore* c = e.BeginBlock(true)) {   // measurement: loop passes per frame and the PCs they end at (KERNAMP_PCHIST=1)
+    const double fr = (double)(c->frameCount() - frame0);
+    printf("renderBlock passes %.1f per frame\n", fr > 0 ? (double)c->loopPasses() / fr : 0.0);
+    const auto h = c->pcHistogram();
+    uint64_t tot = 0; for (const auto& kv : h) tot += kv.second;
+    for (size_t i = 0; i < h.size() && i < 16; ++i) printf("  pc %06x  %5.1f %%  %.2f per frame\n", h[i].first, 100.0 * h[i].second / (double)tot, h[i].second / fr);
+#ifdef KERNAMP_PERIPH_STATS
+    static const char* const kSrc[6] = {"ESAI clock", "DAX", "HDI08", "timers", "DMA", "callback"};
+    for (int i = 0; i < 6; ++i)
+      if (dsp56k::g_periphMinSource[i])
+        printf("  next event from %-10s %.2f per frame, mean delay %.1f instructions\n", kSrc[i], dsp56k::g_periphMinSource[i] / fr,
+               (double)dsp56k::g_periphDelaySum[i] / (double)dsp56k::g_periphMinSource[i]);
+    {
+      const auto* k = dsp56k::g_skipStats;
+      printf("  JIT frame-sync skip: %.2f calls per frame (not allowed %.2f, SHI pending %.2f, step 0 %.2f, step 1 %.2f), mean step %.1f\n",
+             k[0] / fr, k[1] / fr, k[2] / fr, k[3] / fr, k[4] / fr, k[0] ? (double)k[5] / (double)(k[0] - k[1] - k[2]) : 0.0);
+    }
+#endif
+    // KERNAMP_DISASM=<hex lo>-<hex hi>: the program around the hot spots (measurement only)
+    if (const char* dz = std::getenv("KERNAMP_DISASM")) {
+      unsigned lo = 0, hi = 0;
+      if (std::sscanf(dz, "%x-%x", &lo, &hi) == 2) {
+        static dsp56k::Opcodes ops;
+        dsp56k::Disassembler dis(ops);
+        for (unsigned a = lo; a <= hi;) {
+          std::string txt;
+          const uint32_t len = dis.disassemble(txt, c->readMemory('P', a), c->readMemory('P', a + 1), 0, 0, a);
+          printf("  P:%05x  %s\n", a, txt.c_str());
+          a += len ? len : 1;
+        }
+      }
+    }
+  }
+  e.EndBlock();
   return 0;
 }

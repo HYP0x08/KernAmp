@@ -722,9 +722,14 @@ namespace dsp56k
 		// behaviour); KemperCore clears it until its first rig has loaded.
 		void setFrameSyncSkipAllowed(const bool _allowed) { m_frameSyncSkipAllowed = _allowed; }
 		bool frameSyncSkipAllowed() const { return m_frameSyncSkipAllowed; }
+		// skipToFrameSync fast-forwards all the way to the next peripheral event instead of one instruction short of it
+		// (2026-12-11, KernAmp: the short stop costs one more block run per event; see jitops_jmp.cpp)
+		void setFrameSyncSkipFullStep(const bool _full) { m_frameSyncSkipFullStep = _full; }
+		bool frameSyncSkipFullStep() const { return m_frameSyncSkipFullStep; }
 
 	private:
 		bool m_frameSyncSkipAllowed = true;
+		bool m_frameSyncSkipFullStep = false;
 
 
 		std::string getSSindent() const;

@@ -52,6 +52,14 @@ struct KemperCoreConfig {
     // single instruction DO loop bodies (the cabinet FIR's MAC loop) iterate in host registers, like REP; see
     // dsp56k::JitConfig::doLoopBodyInRegisters. 2026-11-20: output bit-identical to the plain JIT, see AGENTS.md
     bool jitLoopBodyInRegs = true;
+    // the cabinet FIR's MAC loop run as one C++ function (exact integer sum, declines and falls back to the loop above on
+    // anything it cannot match); see dsp56k::JitConfig::doLoopMacKernel. On since 2026-12-11: M1 Max, 14.2.2 MK2, dsp_bench
+    // 10 s x 4 rigs (Pea V 6505 #2, Value Crunch #1, Sold S+L+O crunch, High Watt crunchy): out.raw bit-identical to the kernel
+    // off and to 55539bb, 5.2-5.4x -> 6.3-6.4x real time (+19 %). KERNAMP_MACKERNEL=0 turns it off for a comparison.
+    bool jitMacKernel = true;
+    // the JIT's frame-sync spin skip runs to the next peripheral event instead of one instruction short (2026-12-11, M1, 4 rigs:
+    // out.raw bit-identical, 1.8 fewer loop passes per frame, +0.3-1.4 %). KERNAMP_SKIPFULL=0 / 1 overrides.
+    bool jitSkipFullStep = true;
     std::vector<uint32_t> jitFixDo;        // default: {0x2f64}
     uint32_t jitInterpLo = 0, jitInterpHi = 0;
 
@@ -149,6 +157,11 @@ public:
     void     armSpinSkip2();
     // Total spin-skip fast-forwards applied.
     uint64_t spinSkipCount() const;
+    // measurement: passes of renderBlock's loop (one per JIT block run) since boot, and with KERNAMP_PCHIST=1 the PCs
+    // the passes ended at, most frequent first
+    uint64_t loopPasses() const;
+    void resetMeasurement();   // loop passes and the PC histogram start over (a benchmark leaves out the warm-up)
+    std::vector<std::pair<uint32_t, uint64_t>> pcHistogram() const;
 
     // Render n mono input frames → n stereo output frames (24-bit in int32). RT-safe.
     void renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, size_t n);

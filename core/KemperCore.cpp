@@ -25,6 +25,7 @@
 #include "dsp56kBase/logging.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -99,6 +100,10 @@ struct KemperCore::Impl {
     bool    hasSpinSkip2 = false;
     bool    spinSkip2Armed = false;
     uint64_t spinSkips = 0;
+    // measurement (2026-12-11): renderBlock loop passes, and with KERNAMP_PCHIST=1 the PC each pass ends at
+    uint64_t loopPasses = 0;
+    std::unordered_map<uint32_t, uint64_t> pcHist;
+    bool pcHistOn = [] { const char* e = std::getenv("KERNAMP_PCHIST"); return e && *e == '1'; }();
 
     // Harness RX input (single-sample, set by setNextRxSample)
     int32_t nextRxSample = 0;
@@ -349,6 +354,14 @@ void KemperCore::Impl::configureJit()
     auto jcfg = dsp.getJit().getConfig();
     jcfg.aguSupportBitreverse = cfg.aguBitreverse;
     jcfg.doLoopBodyInRegisters = cfg.jitLoopBodyInRegs;
+    {   // measurement switch, read once (no getenv on a hot path)
+        static const int macKernelEnv = [] { const char* e = std::getenv("KERNAMP_MACKERNEL"); return e && *e ? (*e == '0' ? 0 : 1) : -1; }();
+        jcfg.doLoopMacKernel = macKernelEnv < 0 ? cfg.jitMacKernel : macKernelEnv == 1;
+    }
+    {   // the JIT's frame-sync spin skip to the event, not one short of it (DSP::setFrameSyncSkipFullStep); KERNAMP_SKIPFULL=0/1 overrides
+        static const int env = [] { const char* e = std::getenv("KERNAMP_SKIPFULL"); return e && *e ? (*e == '0' ? 0 : 1) : -1; }();
+        dsp.setFrameSyncSkipFullStep(env < 0 ? cfg.jitSkipFullStep : env == 1);
+    }
     dsp.getJit().setConfig(jcfg);
 
     if (cfg.jitInterpHi > cfg.jitInterpLo)
@@ -549,8 +562,56 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
         d.laRingCode = d.mem.get(MemArea_P, 0x38) == 0x07df62 && d.mem.get(MemArea_P, 0x39) == 0x075f68;
 
     const uint64_t maxInstr = n * d.cfg.instrPerFrame + 1000000;
+    // JITINTERP / JITFIXDO are bisect switches: unset in normal use, and fixed for the life of the core (the config is
+    // only read in the constructor). Decided once per call, so the JIT branch below does not read the program counter
+    // and test two ranges on every block when neither is set (callgrind-measured on the PC before it is kept).
+    const bool jitDebugRanges = (d.cfg.jitInterpHi > d.cfg.jitInterpLo) || !d.jitFixDoSet.empty();
+    const bool pcHist = d.pcHistOn;
 
-    for (uint64_t k = 0; k < maxInstr && d.txPos < n; ++k) {
+    uint64_t k = 0;
+
+    /*  Fast path (2026-12-11): the steady state of a running plug-in -- JIT active, no rig bytes to feed, no bisect switch,
+        no hook, no second spin list, at most one spin address. It is the general loop below with everything that cannot
+        change during this call taken out of it and the rest kept in a register: the general loop reloads a dozen fields of
+        the Impl after every block (exec() calls through function pointers, so the compiler cannot keep them), and those
+        loads were about 15 % of the run time at ~78 passes per frame (M1 line profile, 6505 #2). rigInjecting cannot turn
+        true inside this call (only loadRig / sendSysEx set it, between calls), jitActive stays true. Same order of every
+        step as the general loop, so the output is the same (M1 identity gate, see AGENTS.md). */
+    static const bool noFast = [] { const char* e = std::getenv("KERNAMP_NOFASTLOOP"); return e && *e == '1'; }();   // A/B measurement
+    const bool fast = !noFast && d.useJit && d.jitActive && !jitDebugRanges && !pcHist && !d.rigInjecting && !d.hooks.onPostExec &&
+                      !d.hasSpinSkip2 && d.cfg.spinSkip.size() <= 1;
+    if (fast) {
+        auto& dsp = d.dsp;
+        auto& pX = d.pX;
+        const bool hasSpin = d.hasSpinSkip;
+        const uint32_t spinA = hasSpin ? d.cfg.spinSkip[0] : 0xffffffff;
+        auto* const periph = static_cast<Peripherals56362*>(dsp.getPeriph(0));
+        uint32_t pc = dsp.getPC().toWord();
+        for (; k < maxInstr && d.txPos < n; ++k) {
+            if (pc == spinA && pX.shiRxCount() == 0) {   // SPINSKIP, as below
+                const TWord rem = periph->getEsaiClock().getRemainingInstructionsUntil<true>(periph->getEsai().getTransmitFrameSync() != 0);
+                const uint32_t untilPeriph = dsp.getRemainingPeripheralsCycles();
+                const TWord step = (rem < untilPeriph) ? rem : (TWord)untilPeriph;
+                if (step > 0) { dsp.fastForward(step, step); d.spinSkips++; }
+            }
+            dsp.exec();
+            pc = dsp.getPC().toWord();
+            if (pc < 2 && d.currentFrame > 64)
+                break;
+            if ((k & 0xf) == 0 && pX.shiRxCount() > 0)
+                dsp.injectInterrupt(0x44);
+            if ((k & 0xfff) == 0) {
+                const TWord txWr = d.mem.get(MemArea_X, 0x23);
+                const TWord txRd = d.mem.get(MemArea_X, 0x24);
+                if (txWr != txRd)
+                    dsp.injectInterrupt(0x40);
+            }
+        }
+        d.loopPasses += k;
+        return;
+    }
+
+    for (; k < maxInstr && d.txPos < n; ++k) {
         // Rig injection: pace SHI bytes into the DSP (once per frame boundary). The test in front is the one that
         // feedRigBytes starts with: the loop runs once per JIT block, and outside of a rig load the call was 3-4 % of
         // the run time (2026-11-20 profile)
@@ -595,16 +656,20 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
 
         // Instruction dispatch: interpreter by default, JIT when active and threshold reached
         if (d.useJit && d.jitActive) {
-            const uint32_t pcNow = d.dsp.getPC().toWord();
-            // JITINTERP range: run these PCs on the interpreter to bisect by address
-            if (d.cfg.jitInterpHi > d.cfg.jitInterpLo &&
-                pcNow >= d.cfg.jitInterpLo && pcNow < d.cfg.jitInterpHi)
-                d.dsp.execInterpreter();
-            // JITFIXDO: interpret known-bad do instructions
-            else if (pcNow >= d.jitFixDoLo && pcNow <= d.jitFixDoHi && d.jitFixDoSet.count(pcNow))
-                d.dsp.execInterpreter();
-            else
+            if (!jitDebugRanges) {
                 d.dsp.exec();
+            } else {
+                const uint32_t pcNow = d.dsp.getPC().toWord();
+                // JITINTERP range: run these PCs on the interpreter to bisect by address
+                if (d.cfg.jitInterpHi > d.cfg.jitInterpLo &&
+                    pcNow >= d.cfg.jitInterpLo && pcNow < d.cfg.jitInterpHi)
+                    d.dsp.execInterpreter();
+                // JITFIXDO: interpret known-bad do instructions
+                else if (pcNow >= d.jitFixDoLo && pcNow <= d.jitFixDoHi && d.jitFixDoSet.count(pcNow))
+                    d.dsp.execInterpreter();
+                else
+                    d.dsp.exec();
+            }
         } else {
             d.dsp.execInterpreter();
         }
@@ -621,6 +686,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
         }
 
         uint32_t pc = d.dsp.getPC().toWord();
+        if (pcHist) ++d.pcHist[pc];
 
         // NULLJSR guard
         if (pc < 2 && d.currentFrame > 64)
@@ -655,6 +721,15 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
                 break;
         }
     }
+    d.loopPasses += k;
+}
+
+uint64_t KemperCore::loopPasses() const { return m_impl->loopPasses; }
+void KemperCore::resetMeasurement() { m_impl->loopPasses = 0; m_impl->pcHist.clear(); }
+std::vector<std::pair<uint32_t, uint64_t>> KemperCore::pcHistogram() const {
+    std::vector<std::pair<uint32_t, uint64_t>> v(m_impl->pcHist.begin(), m_impl->pcHist.end());
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return v;
 }
 
 // ---- rig injection (slice 3) ----

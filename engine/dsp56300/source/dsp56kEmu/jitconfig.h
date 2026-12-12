@@ -57,6 +57,17 @@ namespace dsp56k
 		*/
 		bool doLoopBodyInRegisters = false;
 
+		/*	With doLoopBodyInRegisters: the Kemper firmware's cabinet FIR tap loop (P:$2CD8, about 25 % of a busy instance after
+			doLoopBodyInRegisters, 2026-11-20 profile), mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0 ($f0d0d2), runs as one C++ function
+			(JitOps::doLoopBodyInRegisters, callDspFirMacLoop) instead of as host code per iteration: an exact 64-bit integer sum
+			of the products, the same registers, memory reads and CCR as the plain loop. The function declines - and the
+			in-register loop runs as before - unless both address registers are linear (M = $FFFFFF), every address is plain X / Y
+			memory, SR has no scaling, saturation or sixteen-bit mode, and no partial sum leaves the 56-bit accumulator range
+			(an overflow sets V and L, which only the plain loop does). Counts and cycles are added the same way either way.
+			2026-12-11: unit tests only (JIT on / off equivalence); the firmware identity gate and callgrind are still to run.
+		*/
+		bool doLoopMacKernel = false;
+
 		/*	A DO loop whose body is a single block runs all of its iterations inside that block, so an interrupt that is
 			queued meanwhile waits until the loop has ended. The chip takes it at the next instruction. With this, the
 			block is left at the end of an iteration while an interrupt is queued, and the interrupt is taken at that

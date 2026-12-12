@@ -28,8 +28,23 @@ namespace dsp56k
 	// invalidation is needed when the flag flips -- already-compiled blocks call through here.
 	// Defaults to true (upstream behaviour); KemperCore clears it at construction.
 
+#ifdef KERNAMP_PERIPH_STATS
+	uint64_t g_skipStats[6] = {};	// calls, not allowed, SHI pending, step 0, step 1, sum of steps
+#endif
 	void skipToFrameSync(DSP* _dsp, TWord _instructions)
 	{
+#ifdef KERNAMP_PERIPH_STATS
+		++g_skipStats[0];
+		if(!_dsp->frameSyncSkipAllowed()) ++g_skipStats[1];
+		else if(static_cast<Peripherals56362*>(_dsp->getPeriph(0))->shiRxCount() != 0) ++g_skipStats[2];
+		else
+		{
+			const uint32_t u = _dsp->getRemainingPeripheralsCycles();
+			const TWord st = (_instructions < u) ? _instructions : static_cast<TWord>(u);
+			if(st == 0) ++g_skipStats[3]; else if(st == 1) ++g_skipStats[4];
+			g_skipStats[5] += st;
+		}
+#endif
 		// Do not fast-forward during rig loading: inter-chunk idle frames have shiRxCount()==0
 		// but the feed is not yet complete, and skipping the ESAI spin there mis-paces delivery.
 		if(!_dsp->frameSyncSkipAllowed())
@@ -53,7 +68,15 @@ namespace dsp56k
 			return;
 		const uint32_t untilPeriph = _dsp->getRemainingPeripheralsCycles();
 		const TWord step = (_instructions < untilPeriph) ? _instructions : static_cast<TWord>(untilPeriph);
-		if(step > 1)
+		// Full step (DSP::frameSyncSkipFullStep): stopping one instruction short made every peripheral event during the spin two
+		// block runs - the spin instruction ran once more right before the event, found nothing changed and skipped 0 - the
+		// same thing KernAmp's renderBlock SPINSKIP fixed on 2026-11-20 with its output unchanged
+		if(_dsp->frameSyncSkipFullStep())
+		{
+			if(step > 0)
+				_dsp->fastForward(step, step);
+		}
+		else if(step > 1)
 			_dsp->fastForward(step - 1, step - 1);
 	}
 
