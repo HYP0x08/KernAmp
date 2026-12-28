@@ -705,6 +705,9 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 和 `linux/CMakeLists.txt` 的
   `project()`、两个 Info.plist、`main.rc`；`--check [X.Y.Z]` 校验它们一致，CI 第一步用它核对 tag。2026-12-07 之前这几处是
   0.1.0 / 1.0.0 / 0.0.1，现在统一为 0.1.0。
+- **图标**（2026-12-28）：`swift tools/make_icons.swift [预览.png]`（只能在 macOS 上、仓库根目录运行）画出图标并写三个平台的文件：
+  `vst/KernAmp/resources/KernAmp.icns`、`KernAmp.ico`、`vst/KernAmp/linux/kernamp.png`。要改图标就改脚本再重新生成，不要手改这三个文件。
+  图案是面板上的旋钮和 LED 环；64 / 28 px 以下画得更简单，不是缩小。以前三个平台都是 iPlug2 的占位图标（v0.2.1 及更早的包里还是它）。
 - **macOS**：Xcode 生成器，`-DCMAKE_OSX_DEPLOYMENT_TARGET=10.15`（`std::filesystem` 要求 10.15；不设时 CMake 取构建机的系统版本，
   2026-12-07 之前本机的产物都是 minos 26.2，旧系统加载不了），`-DIPLUG_DEPLOY_PLUGINS=OFF`。Info.plist 的 `LSMinimumSystemVersion`
   也是 10.15。arm64 那一半最低总是 11.0（asmjit 的 `pthread_jit_write_protect_np` 警告只出现在 arm64，不影响 10.15）。CI 检查两个
