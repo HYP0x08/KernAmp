@@ -16,6 +16,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 
 namespace kernamp {
 
@@ -23,6 +24,10 @@ class EffectButtonsView : public iplug::igraphics::IControl {
  public:
   // `changed` runs after a press / release or opening the page (the plug-in flushes the panel's writes, redraws)
   EffectButtonsView(const iplug::igraphics::IRECT& bounds, RackEngine& engine, std::function<void()> changed);
+
+  // Phone layout: several fingers at once, large caps, and (no right-click there) while an assignment page is open a tap
+  // on another key opens that key's page.
+  void SetTouch() { m_touch = true; SetWantsMultiTouch(true); }
 
   void Draw(iplug::igraphics::IGraphics& g) override;
   void OnMouseDown(float x, float y, const iplug::igraphics::IMouseMod& mod) override;
@@ -35,9 +40,10 @@ class EffectButtonsView : public iplug::igraphics::IControl {
 
   RackEngine& m_engine;
   std::function<void()> m_changed;
-  int m_down = -1;   // the key held by the mouse
+  std::map<iplug::igraphics::ITouchID, int> m_held;   // keys held down: by the mouse (id 0), by fingers
   std::array<RackEngine::FxLed, 4> m_drawn{};
   int m_drawnPage = -2;
+  bool m_touch = false;
 };
 
 }  // namespace kernamp

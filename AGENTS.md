@@ -595,6 +595,71 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   并在 LCD 上加 `~`。固件给的格式字符串只交给内置的小格式化器（只支持 %s / %f / %d / %%），不直接传给 printf。
   核对方法：`panel_probe <unpack-dir> --fmt <参数路径> <值>...`。
 
+## Linux 版（vst/KernAmp/linux/，2026-12-28）
+
+- 所有者要求：在装了完整 Linux 的手机（Motorola Edge 40 Pro，SM8550，Arch Linux ARM，Wayland + PipeWire）上跑，以后用 Type-C 扩展接 USB 声卡
+  在户外用。做成独立 App：引擎、面板、插件类和 macOS / Windows 是同一份源码，`linux/` 只替换 iPlug2 没有 Linux 版的部分
+  （窗口 = SDL3 + GLES3 + NanoVG，竖屏时面板转 90°，多点触控；声音 = ALSA / PipeWire；MIDI = rawmidi）。构建和配置见 `vst/KernAmp/linux/README.md`。
+  iPlug2 的改动在 `vst/patches/iplug2-linux.patch`（只动 `OS_LINUX` 分支）。不在 CI 和发布包里。
+- **必须 `-fsigned-char`**（整个工程）：ARM Linux 的 `char` 默认无符号，WDL 编译不过；加上后引擎输出仍和 Mac 逐位相同。
+- 位精确：手机（GCC 16，aarch64）和 Mac（clang，arm64）的 `dsp_bench` 输出逐字节相同（14.2.2，6505 #2 / SLO100 Rock / ENGL Morse Lead / BE100 Heavy，各 10 s）；
+  `dsp56kTestRunner`、`resampler_test` 在手机上通过；`kaos_probe --import` 的 18 个段文件与 Mac 上的 MD5 相同。
+- **核心**：Cortex-X3 约 4 倍实时，A715 / A710 约 2.9 倍，**A510 只有 0.6 倍**。所以音频线程固定在最快的核，其余线程不上小核（`UseBigCores`）。
+- **降频**：X3 大部分时间空闲，schedutil 把它降到约 1.1 GHz，直到音频线程占满约 80%：64 帧一块，按实时节奏中位 70%，最坏 107–213%（连续渲染时中位 23%，
+  所以只测吞吐量看不出来）。`uclamp.min` 没用：线程一睡就失效，频率跟着每块来回跳，尾部更差。有效的是抬高该核的 `scaling_min_freq`（1.59 GHz：中位 44%，
+  最坏 59%）。`ClockFloor` 在出声期间抬高（2026-12-28 起手机扬声器也是），退出时恢复（原值记在 `$XDG_RUNTIME_DIR/kernamp.clock`，崩溃后下次启动恢复）；
+  写权限来自 `kernamp-tmpfiles.conf`（装到 `/etc/tmpfiles.d/`，给 audio 组），没有它也能跑，只是余量小。
+- **启动时被内核杀掉**（2026-12-28，已修）：手机扬声器输出时一半以上的启动在引擎刚就绪时退出（内核日志 `RT Watchdog Timeout (hard)`）。预热期间没有声音可算，
+  X3 降到 595 MHz；一出声每块要 6.5 ms（一块 5.3 ms），音频线程再也睡不着，而它作为实时线程连续运行时主频不升，200 ms 后按 `RLIMIT_RTTIME` 被杀。
+  现在第一块之前就抬高最低频；另外超时先收信号、退回普通调度，约 1 秒后恢复实时。这个保护以前就有但没生效，四个坑写在 `AudioIo.cpp` 的 `OnXcpu` 前面
+  （PipeWire 把软硬限制都设成 200 ms；rtkit 的 `SCHED_RESET_ON_FORK` 不能清；内核每次发信号都把软限制加 1 s；计时只在以实时身份睡下再醒来时清零）。
+  验证：旧版 13 次启动被杀 9 次，新版 8 次启动 0 次；不抬频、人为卡 150 ms 三次也没被杀，最后仍是实时调度。
+- **ALSA 重启**：两路流 link 之后只对播放端调 `snd_pcm_prepare` 不够：一次 xrun 之后每次重启都在 0.5 ms 内又 xrun，20 次后设备被关掉重开。
+  对录音端也调一次就好了（实测每次重启一次成功）。推断的原因：ARM 上没有映射控制页，alsa-lib 自己缓存读指针，只有对该句柄的调用才复位。
+- **自动加缓冲**：10 s 内 4 次 xrun 就多一个 period（最多 8），本次运行内有效。默认 64 × 3，44.1 kHz（不经过重采样）。
+- **实时优先级和防挂起**：经 rtkit（RR 20）和 logind Inhibit。两者都要求进程属于用户的登录会话：从 SSH 直接启动拿不到，测试时用
+  `systemd-run --user`。手机空闲 5 分钟会挂起，所以防挂起是必须的。
+- **手机布局**（2026-12-28，所有者选的"横屏触控布局"，`panel/TouchPanel`，设计坐标 1400 × 630，1 单位约 0.11 mm）：原来的机架面板缩到手机上，
+  小按键只有约 2.4 mm。现在：模块键一排（MENU、A–D、AMP / EQ / CAB、X、MOD、DLY、REV）、大 LCD（顶部四个标签 = 软键，触摸区是 LCD 上半部）、
+  GAIN / NOISE GATE / VOLUME / MASTER 在两侧、四个软旋钮正对 LCD 的标签、RIG 键（PERFORM 模式变成演出 / 槽键）、一排常用键、I–IIII / TAP / TUNER。
+  MENU 只替换 LCD 下面两排（设备页面、区段旁路、COPY / PASTE / LOCK、模式、Live、导入等）。DELAY / REVERB 的四个旋钮没有放（在 DLY / REV 页里）。
+  `TouchPanel` 继承 `RackPanel`（旋钮、LCD、灯的画法共用，`panel/PanelArt.h`），桌面版的面板不变。每根手指单独跟踪（`mod.touchID`）；旋钮上下或左右拖都行。
+  效果键分配页：MENU → "I-IIII ASSIGN" 打开 I 的页面，再点别的效果键就换到那个键的页面（触摸屏没有右键）；和桌面版一样只在 Browse 模式可用。
+  手机上的音色列表是单独的 `panel/TouchRigList`（桌面版 `RigManagerView` 是给鼠标用的音色库：文件夹树、右键菜单、IR 箱体，手机上没有这些），拖动滚动
+  （带惯性，右边缘是可抓的滚动条），手指抬起且没移动才加载。
+  惯性速度按最近 100 ms 的位移算：同一帧里会一次收到好几个移动事件，按相邻两次算会把每次甩动都算成最高速。
+- **Speed Test**（2026-12-28，所有者要求；`linux/SpeedTest.*`、`SpeedTestView.*`，MENU 里）：把一段吉他录音放进当前音色，逐块计时，给出结论。
+  所有者要求**必须用实录**，不用合成声；录音不入库（硬性边界 1），读用户自己的 `~/.config/kernamp/guitar.wav`，没有就只显示提示。
+  没有声卡时也按 64 帧一块处理，和插声卡时的条件一致。前 3 秒单独统计：程序启动后第一次出声时有单个 290–430% 的块
+  （同一次运行里测第二遍，开头就没有；推断是 JIT 第一次编译这些代码路径），声卡路径上会断音一次。这个启动停顿没有修：预热时先喂一段信号可以避免，
+  但会改变引擎的初始状态，没做。实测（1971 Mars Golub Crch，实录，12 s）：虚拟声卡 64 × 3 典型 40%、最慢 56%、前 3 秒后 0 次断音；扬声器 256 帧（15 s）典型 46%、最慢 71%、0 次。
+- **音频设置页**（2026-12-28，所有者要求；`linux/AudioSettingsView.*`，MENU > Audio...）：输出设备、声卡块大小 / 块数 / 采样率 / 吉他输入口、手机输出块大小，
+  点一下立即重开音频（引擎和音色不动）并写进 `audio.conf`（保留文件里的其他行）。声卡按 `hw:<id>` 记，拔插后不变。ASIO 只有 Windows 有，ALSA 直连就是它在 Linux 上的对应，
+  插 USB 声卡时默认就是。**手机自己的扬声器不走直连**：驱动的 period 最少 480 帧（10 ms）、至少 2 个，比 PipeWire 慢（PipeWire 256 帧时 `delay` 832 帧，读了一次），
+  而且直连会绕过系统音量。手机输出实测（`--speed-test 12`，对照 `pw-top` 的 ERR）：256 帧 0 次断音（默认）；128 帧断 1 次，勉强；64 帧 ERR 每秒涨约 100，
+  程序自己的计数（`pw_time` 跳变）却是 0，所以界面不提供 64。
+- **全屏**（2026-12-28）：窗口必须走 Wayland。桌面（Denial 0.7.12）没有 `fifo-v1`，SDL 3 因此默认退回 X11，而 X11 窗口的全屏请求没有生效（`denialctl windows --json`
+  显示 `x11: true, fullscreen: false`），状态栏和手势条盖在面板上。`main.cpp` 把 `SDL_HINT_VIDEO_DRIVER` 设为 `wayland,x11`。
+  看真实屏幕用 `grim`：程序自己的截图（`SaveScreenshot`）里没有系统状态栏，所以之前没发现。
+- **延迟显示**（2026-12-28，所有者要求）：状态行 `OS <版本> <机型>` 后面的 `Delay`，只有 Linux App 有（插件不知道宿主的缓冲）。= 输出缓冲 + DSP（4.4 / Live 2.9 ms）
+  + 重采样（48 kHz 时 2.3 ms），不含声卡转换器；各部分在 MENU > Audio...。声卡的缓冲 = 实际块大小 × 块数；手机输出取 PipeWire 报的 `pw_time.delay`
+  （256 帧时 736 帧 = 15.3 ms，内核的 `delay` 推算约 672 帧）。都是算出来的，没有用麦克风或回路实测。
+- 开声卡时先对输入、输出都问一遍采样率（`Pcm::Can`）再设置：先设了一边、另一边不支持时，snd-aloop 会锁在那个采样率上直到关闭，退回 44.1 kHz 也失败。
+- **能调到多低**（虚拟声卡，`kernamp --speed-test 12`，每档一次）：输入到输出 = 块大小 × 块数 + DSP（193 帧，Live 模式 129 帧）。64 × 3：最慢 56%，前 3 秒后 0 次断音；
+  64 × 2、32 × 3、32 × 2 都断音，被自动加到 4 块；加到 32 × 4（2.9 ms）后 0 次断音，但有 6 / 28 个块（共 12403）超过 100%，最多 119%（固件按 64 帧一块计算，
+  32 帧时负载集中在其中一块，推断）。默认仍是 64 × 3。虚拟声卡自己有抖动，真实声卡可能更好，没测过。
+- `PerfBank::OverlayStamp` 的初值不能是 0：libstdc++ 的 `file_clock` 从 2174 年算起，现在的时间是负数，和 0 取最大值永远是 0，Linux 上演出库的改动
+  就发现不了（`rm_net_test` 4 处失败，2026-12-28 修）。
+- 手机上跑过 `rm_net_test`、`multi_e2e`、`profile_e2e`（全部通过）和 `rack_e2e`（240 项通过，3 项失败；同一段录音、同一音色在 Mac 上也是这 3 项，
+  底噪 −28.1 dB 相同，所以不是 Linux 的问题）。`rack_e2e` 只读 16 / 24 位 WAV，32 位的读成静音。
+- 没有声卡时走 PipeWire（扬声器），**输入固定静音**：高增益音色接内置麦克风会啸叫。
+- 该手机的内核没有 `CONFIG_SND_SEQUENCER`，MIDI 只能用 rawmidi（`MidiIn` 就是这么做的）。
+- 不接声卡测 ALSA 路径：`modprobe snd-aloop timer_source=hrtimer pcm_substreams=1`，`audio.conf` 写 `device = hw:Loopback,0`，另一头用 `aplay` / `arecord`
+  接 `hw:Loopback,1`（44.1 kHz S32_LE 双声道）。默认的 jiffies 时钟太粗，会不停 xrun；hrtimer 下 64 × 4 仍约每 10 s 一次，这是虚拟声卡的抖动
+  （同时在同一个核上测的系统唤醒延迟最大 70 µs）。64 × 4 连续跑 6 分钟（音色 1971 Mars Golub Crch，
+  循环吉他录音）：开头 20 s 内 2 次 xrun，之后 5 分多钟 0 次；最坏块 47–55%；最热的核约 63 °C，电池 35 °C，没有降频（室内、插着 USB 供电、锁屏）。
+- **没有验证**：真实 USB 声卡、Type-C 主机模式（手机的 USB 口平时是网络设备端，插声卡会断开 USB 上的 SSH）、真实吉他 / MIDI 踏板、手指触控。往返延迟没有实测。
+
 ## 打包与发布
 
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。

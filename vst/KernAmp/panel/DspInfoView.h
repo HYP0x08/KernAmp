@@ -24,7 +24,7 @@ class DspInfoView : public iplug::igraphics::IControl {
  public:
   // onModel: the user clicked the model (the plugin stores it and re-warms); onClose: view closed
   DspInfoView(const iplug::igraphics::IRECT& bounds, RackEngine& engine, std::function<void(const std::string&)> onModel,
-              std::function<void()> onClose);
+              std::function<void()> onClose, float scale = 1.f);   // scale: larger text and buttons (the phone layout)
 
   void Open();   // reads the segment files (MD5) and shows the view
   void Draw(iplug::igraphics::IGraphics& g) override;
@@ -37,6 +37,7 @@ class DspInfoView : public iplug::igraphics::IControl {
   iplug::igraphics::IRECT closeRect() const;
   iplug::igraphics::IRECT modelRect() const;
 
+  const float m_k;
   RackEngine& m_engine;
   std::function<void(const std::string&)> m_onModel;
   std::function<void()> m_onClose;

@@ -202,13 +202,20 @@ KernAmp::KernAmp(const InstanceInfo& info)
   };
 
   mLayoutFunc = [&](IGraphics* pGraphics) {
+#if !defined OS_LINUX   // the phone app fills its window: a finger at the corner must not resize it
     pGraphics->AttachCornerResizer(EUIResizerMode::Scale, false);
+#endif
     pGraphics->SetScaleConstraints(0.4f, 2.0f);
     pGraphics->AttachPanelBackground(IColor(255, 12, 12, 13));
     // the panel's UI font: from the plug-in's resources, else the copy compiled into the binary
     if (!pGraphics->LoadFont("Roboto-Regular", ROBOTO_FN))
       pGraphics->LoadFont("Roboto-Regular", const_cast<unsigned char*>(kUiFontData), kUiFontSize);
     const IRECT b = pGraphics->GetBounds();
+
+#if defined OS_LINUX
+    LayoutTouch(pGraphics);
+    return;
+#endif
 
     // The rack front panel: LEDs and LCD follow the panel model, which reads the user's own
     // firmware resources (fwDir) and rig -- see panel/PanelModel.h.
@@ -286,11 +293,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     rigMgr->Hide(true);
     // DSP info: firmware / program / engine / registers, over the panel (DSP Info button)
     auto* dspInfo = new kernamp::DspInfoView(b.GetFromTop(kernamp::RackPanel::kH), mRack,
-      [this](const std::string& model) {   // switch MK1 / MK2: stored, engine re-warmed
-        mConfig.model = model;
-        kernamp::SaveConfig(mConfig);
-        RequestRewarm();
-      },
+      [this](const std::string& model) { SetDspModel(model); },
       [this]() { RedrawPanel(); });
     pGraphics->AttachControl(dspInfo, kCtrlDspInfo);
     dspInfo->Hide(true);
@@ -300,6 +303,78 @@ KernAmp::KernAmp(const InstanceInfo& info)
     UpdateLiveButton();
   };
 #endif
+}
+
+#if defined OS_LINUX
+// The phone app's layout (panel/TouchPanel.h): the panel is the whole window (PLUG_HEIGHT 630); the effect keys, the
+// two status lines and the views over it are the plug-in's own controls, as on the desktop.
+void KernAmp::LayoutTouch(IGraphics* g)
+{
+  using kernamp::TouchPanel;
+  using A = TouchPanel::Action;
+  g->EnableMultiTouch(true);
+  const IRECT b = g->GetBounds();
+  TouchPanel::App app;
+  app.openModule = [this] { return (int) mRack.Model().OpenModule(); };
+  app.on = [this](A a) {
+    switch (a)
+    {
+      case A::Tuner: return mPanelMode == 1;
+      case A::Live: return GetParam(kLiveMode)->Bool();
+#ifdef KERNAMP_RIGMANAGER_NET
+      case A::RmLink: return mRmLink && mRmLink->Enabled();
+#endif
+      default: return false;
+    }
+  };
+  app.run = [this](A a) {
+    switch (a)
+    {
+      case A::Tuner: SetTuner(mPanelMode != 1); break;
+      case A::RigList: ToggleRigManager(); break;
+      case A::Live: ToggleLiveMode(); break;
+      case A::Import: OnLoadUiDataClicked(); break;
+      case A::Segments: OnChooseSegmentsClicked(); break;
+      case A::RigFile: OnLoadRigClicked(); break;
+      case A::DspInfo: ToggleDspInfo(); break;
+      case A::RmLink: ToggleRmLink(); break;
+      case A::SpeedTest: if (IControl* v = GetUI()->GetControlWithTag(kCtrlSpeedTest)) v->Hide(false); break;
+      case A::Audio: if (IControl* v = GetUI()->GetControlWithTag(kCtrlAudioSettings)) v->Hide(false); break;
+      case A::FxAssign: mRack.OpenEffectButtonPage(0); break;   // then a tap on II / III / IIII opens that key's page
+    }
+  };
+  g->AttachControl(new TouchPanel(b, this, std::move(app)), kCtrlPanel);
+  auto* fx = new kernamp::EffectButtonsView(IRECT(8.f, TouchPanel::kPlayTop, TouchPanel::kFxRight, TouchPanel::kPlayBottom), mRack,
+                                            [this] { FlushPanelWrites(); RedrawPanel(); });
+  fx->SetTouch();
+  g->AttachControl(fx, kCtrlFxButtons);
+  const IText text(16.f, IColor(255, 190, 194, 200), nullptr, EAlign::Near);
+  const float top = TouchPanel::kPlayBottom + 7.f, bottom = TouchPanel::kTouchH - 5.f;
+  g->AttachControl(new ITextControl(IRECT(14.f, top, 700.f, bottom), "", text), kCtrlStatus);
+  g->AttachControl(new ITextControl(IRECT(710.f, top, 1386.f, bottom), "", text.WithAlign(EAlign::Far)), kCtrlAudioStatus);
+
+  auto* rigMgr = new kernamp::TouchRigList(b, mRack, [this] { RedrawPanel(); });
+  g->AttachControl(rigMgr, kCtrlRigMgr);
+  rigMgr->Hide(true);
+  auto* dspInfo = new kernamp::DspInfoView(b, mRack, [this](const std::string& model) { SetDspModel(model); }, [this] { RedrawPanel(); }, 1.4f);
+  g->AttachControl(dspInfo, kCtrlDspInfo);
+  dspInfo->Hide(true);
+  auto* speed = new kernamp::SpeedTestView(b, mRack, [this] { RedrawPanel(); });
+  g->AttachControl(speed, kCtrlSpeedTest);
+  speed->Hide(true);
+  auto* audio = new kernamp::AudioSettingsView(b, [this] { return DspDelayMs(); }, [this] { RedrawPanel(); });
+  g->AttachControl(audio, kCtrlAudioSettings);
+  audio->Hide(true);
+  UpdateStatusText();
+}
+#endif
+
+// MK1 / MK2 (DSP Info): stored, engine re-warmed
+void KernAmp::SetDspModel(const std::string& model)
+{
+  mConfig.model = model;
+  kernamp::SaveConfig(mConfig);
+  RequestRewarm();
 }
 
 // "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h). Off by default
@@ -349,7 +424,7 @@ void KernAmp::ToggleRigManager()
 {
   IGraphics* g = GetUI();
   if (!g) return;
-  auto* v = dynamic_cast<kernamp::RigManagerView*>(g->GetControlWithTag(kCtrlRigMgr));
+  auto* v = dynamic_cast<RigListView*>(g->GetControlWithTag(kCtrlRigMgr));
   if (!v) return;
   if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
   if (v->IsHidden()) v->Open();
@@ -1008,7 +1083,11 @@ void KernAmp::UpdateStatusText()
       break;
     }
     case kernamp::RackEngine::kReady:
+#if defined OS_LINUX
+      msg = "ready";   // the conversion is part of the delay shown below
+#else
       msg = (mHostSampleRate == kDspSampleRate) ? "ready" : mHostRateOn ? "ready (resampled to 44.1 kHz, +2.3 ms)" : "ready (best at 44.1 kHz)";
+#endif
       break;
     case kernamp::RackEngine::kFailed: msg = "failed to load -- check the firmware/rig paths"; break;
     default: break;
@@ -1018,6 +1097,16 @@ void KernAmp::UpdateStatusText()
   const auto& ver = mRack.Firmware().versions();
   const auto vn = ver.find("Version.Number");
   if (vn != ver.end()) full += "   |   OS " + vn->second + " " + mRack.Settings().model;
+#if defined OS_LINUX
+  // The app drives the audio device itself, so it knows the whole delay (a plug-in does not): from the guitar input to the
+  // output with a sound card, without the card's converters. MENU > Audio... has the parts.
+  if (const double ms = LinuxAudioDelayMs(); ms > 0)
+  {
+    char delay[48];
+    snprintf(delay, sizeof delay, "   |   Delay %.1f ms", ms + DspDelayMs());
+    full += delay;
+  }
+#endif
   if (mRack.GetStatus() == kernamp::RackEngine::kReady)
   {
     // basic performance: share of real time the emulated DSP takes, its instruction rate
@@ -1028,7 +1117,11 @@ void KernAmp::UpdateStatusText()
       snprintf(perf, sizeof perf, "   |   DSP %.0f%%  %.0f MIPS", d.load * 100.0, d.mips);
       full += perf;
       if (d.lookahead)   // Live mode: the DSP's own latency, and whether every early sample was final
+#if defined OS_LINUX
+        full += d.lookaheadMismatches ? "   |   LIVE (check DSP Info: mismatches)" : "   |   LIVE";
+#else
         full += d.lookaheadMismatches ? "   |   LIVE (check DSP Info: mismatches)" : "   |   LIVE: DSP latency 2.9 ms";
+#endif
     }
   }
   const std::string& pending = mRack.PendingRig();
@@ -1056,6 +1149,9 @@ void KernAmp::UpdateStatusText()
   }
 #endif
   c->As<ITextControl>()->SetStr(full.c_str());
+#if defined OS_LINUX
+  if (IControl* a = g->GetControlWithTag(kCtrlAudioStatus)) a->As<ITextControl>()->SetStr(LinuxAudioStatus().c_str());
+#endif
 }
 
 // Audio thread, engine ready. Prime once per engine (capture current values without sending, so the
@@ -1202,8 +1298,7 @@ void KernAmp::HandleMidiCC(int cc, int v)
         mRack.HandleMidiNrpn(mNrpnMsb * 128 + mNrpnLsb, cc == 38 ? mNrpnValMsb * 128 + v : kernamp::RackEngine::Midi7To14(v));
       break;
     case 31:   // 1 opens the tuner, 0 closes it (back to the mode it came from)
-      if (v != 0 && mPanelMode != 1) { mModeBeforeTuner = mPanelMode; SetMode(1); }
-      else if (v == 0 && mPanelMode == 1) SetMode(mModeBeforeTuner > 0 ? mModeBeforeTuner : 2);
+      SetTuner(v != 0);
       return;
     case 72:
     {
@@ -1220,6 +1315,13 @@ void KernAmp::HandleMidiCC(int cc, int v)
   }
   FlushPanelWrites();
   RedrawPanel();
+}
+
+// The tuner opens over the current mode and closes back to it.
+void KernAmp::SetTuner(bool on)
+{
+  if (on && mPanelMode != 1) { mModeBeforeTuner = mPanelMode; SetMode(1); }
+  else if (!on && mPanelMode == 1) SetMode(mModeBeforeTuner > 0 ? mModeBeforeTuner : 2);
 }
 
 void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
@@ -1538,7 +1640,7 @@ void KernAmp::RunUiTestStep()
   int ms = 150;   // default pause between steps
   IMouseMod mod;
   // clicks go to the rig manager while it is open (it lies over the panel), else to the panel
-  auto* rigMgr = dynamic_cast<kernamp::RigManagerView*>(g->GetControlWithTag(kCtrlRigMgr));
+  auto* rigMgr = dynamic_cast<RigListView*>(g->GetControlWithTag(kCtrlRigMgr));
   IControl* dspInfo = g->GetControlWithTag(kCtrlDspInfo);
   IControl* target = rigMgr && !rigMgr->IsHidden() ? static_cast<IControl*>(rigMgr)
                      : dspInfo && !dspInfo->IsHidden() ? dspInfo : static_cast<IControl*>(panel);

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=KernAmp
+Comment=Kemper Profiler DSP emulator
+Comment[zh_CN]=Kemper Profiler DSP 模拟器
+Exec=@CMAKE_INSTALL_PREFIX@/bin/kernamp
+Icon=io.github.hyp0x08.KernAmp
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=guitar;amp;profiler;kemper;

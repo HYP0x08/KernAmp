@@ -29,7 +29,13 @@ class RackPanel : public iplug::igraphics::IControl {
   void OnMouseWheel(float x, float y, const iplug::igraphics::IMouseMod& mod, float d) override;
   bool IsDirty() override;   // also when a key backlight changed (TAP flashes on the beat)
 
- private:
+  // a knob: centre, cap diameter (design units), printed scale marks, LED ring, steps instead of a value, labels
+  struct KnobDef {
+    float cx, cy, d; int ticks; bool ring, detent; const char* arc; float arcSize; const char* label; float lx, ly;
+    float ringK = 1.f;   // size of the LED ring (distance and LEDs), for caps larger than the rack's
+  };
+
+ protected:   // TouchPanel (the phone layout) places the same knobs and LCD elsewhere
   float S() const { return mRECT.W() / kW; }
   float X(float x) const { return mRECT.L + x * S(); }
   float Y(float y) const { return mRECT.T + y * S(); }
@@ -37,6 +43,7 @@ class RackPanel : public iplug::igraphics::IControl {
   int ButtonAt(float x, float y) const;
   int ModeAt(float x, float y) const;
 
+  void UseContext(void* vg);   // first thing in Draw: drops textures of another drawing context
   void DrawPanel(iplug::igraphics::IGraphics& g);
   void DrawLcd(iplug::igraphics::IGraphics& g);
   void DrawKnob(iplug::igraphics::IGraphics& g, int k);
@@ -50,6 +57,8 @@ class RackPanel : public iplug::igraphics::IControl {
   LcdRaster mLcd;
   std::vector<uint8_t> mLcdTex;
 
+  const KnobDef* mKnobs;           // RackKnob::Count of them
+  float mLcdX, mLcdY, mLcdW;       // the LCD window (its height follows: 416 x 96 dots)
   RackHost* mHost;
   std::array<float, (size_t)RackButton::Count> mLight{};   // backlights as last drawn
   int mDragKnob = -1;

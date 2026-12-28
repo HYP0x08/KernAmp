@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -147,7 +148,7 @@ std::string PerfBank::OverlayStamp(const std::string& folder) {
   const fs::path dir = fs::u8path(folder) / kOverlayDir;
   if (!fs::is_directory(dir, ec)) return std::string();
   size_t n = 0;
-  long long newest = 0;
+  long long newest = std::numeric_limits<long long>::min();   // not 0: libstdc++ counts from the year 2174, today is negative
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
     ++n;
     const auto t = fs::last_write_time(it->path(), ec);

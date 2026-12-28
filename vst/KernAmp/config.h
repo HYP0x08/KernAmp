@@ -31,7 +31,12 @@
 #define PLUG_DOES_STATE_CHUNKS 0
 #define PLUG_HAS_UI 1
 #define PLUG_WIDTH 1400
+#if defined(__linux__)
+// Linux (vst/KernAmp/linux): made for a phone held sideways (20:9), with its own layout (panel/TouchPanel.h)
+#define PLUG_HEIGHT 630
+#else
 #define PLUG_HEIGHT 440
+#endif
 #define PLUG_FPS 60
 #define PLUG_SHARED_RESOURCES 0
 // Host resizing on (2026-11-19): with it off, a VST3 host that resizes the view after the plug-in asked for it

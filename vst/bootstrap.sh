@@ -41,6 +41,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-nanovg-mtl-mipmap-nowait.patch (2026-11-20): NanoVG's Metal backend waited for the GPU after generating the
 #   mipmaps of every new texture (~2.3 ms on the UI thread); the panel re-creates its LCD texture on most frames while a
 #   long rig name scrolls. One command queue runs its buffers in order, so later draws see the mipmaps anyway.
+#   iplug2-linux.patch (2026-12-28): the few places iPlug2 leaves "#error NOT IMPLEMENTED" for Linux (timer, NanoVG on
+#   OpenGL ES 3, MakeGraphics). Only OS_LINUX branches; the platform layer itself is vst/KernAmp/linux.
 for p in "$HERE"/patches/iplug2-*.patch; do
   [ -e "$p" ] || continue
   if git -C "$IPLUG2_DIR" apply --reverse --check "$p" 2>/dev/null; then

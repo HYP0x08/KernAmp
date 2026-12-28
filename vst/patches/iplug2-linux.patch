@@ -1,0 +1,176 @@
+diff --git a/IGraphics/Drawing/IGraphicsNanoVG.cpp b/IGraphics/Drawing/IGraphicsNanoVG.cpp
+index 53c45bac1..ee059e4ba 100644
+--- a/IGraphics/Drawing/IGraphicsNanoVG.cpp
++++ b/IGraphics/Drawing/IGraphicsNanoVG.cpp
+@@ -47,7 +47,11 @@
+       #error Define either IGRAPHICS_GL2 or IGRAPHICS_GL3 when using IGRAPHICS_GL and IGRAPHICS_NANOVG with OS_WIN
+     #endif
+   #elif defined OS_LINUX
+-    #error NOT IMPLEMENTED
++    #if defined IGRAPHICS_GLES3
++      #define NANOVG_GLES3_IMPLEMENTATION
++    #else
++      #error Define IGRAPHICS_GLES3 when using IGRAPHICS_GL and IGRAPHICS_NANOVG with OS_LINUX
++    #endif
+   #elif defined OS_WEB
+     #if defined IGRAPHICS_GLES2
+       #define NANOVG_GLES2_IMPLEMENTATION
+diff --git a/IGraphics/Drawing/IGraphicsNanoVG.h b/IGraphics/Drawing/IGraphicsNanoVG.h
+index 592c6dd0c..332cc62bf 100644
+--- a/IGraphics/Drawing/IGraphicsNanoVG.h
++++ b/IGraphics/Drawing/IGraphicsNanoVG.h
+@@ -27,6 +27,10 @@
+ #endif
+ #endif
+ 
++#if defined OS_LINUX && defined IGRAPHICS_GLES3
++  #include <GLES3/gl3.h>
++#endif
++
+   #define NANOVG_FBO_VALID 1
+   #include "nanovg_gl_utils.h"
+ #elif defined IGRAPHICS_METAL
+diff --git a/IGraphics/IGraphicsPrivate.h b/IGraphics/IGraphicsPrivate.h
+index edcf19b00..24017e5e4 100644
+--- a/IGraphics/IGraphicsPrivate.h
++++ b/IGraphics/IGraphicsPrivate.h
+@@ -73,7 +73,7 @@
+ #elif defined OS_WIN
+   #include "wingdi.h"
+   #define FONT_DESCRIPTOR_TYPE HFONT
+-#elif defined OS_WEB
++#elif defined OS_WEB || defined OS_LINUX
+   #define FONT_DESCRIPTOR_TYPE std::pair<WDL_String, WDL_String>*
+ #else 
+   // NO_IGRAPHICS
+diff --git a/IGraphics/IGraphics_include_in_plug_hdr.h b/IGraphics/IGraphics_include_in_plug_hdr.h
+index e755dd5a4..dfb86edb8 100644
+--- a/IGraphics/IGraphics_include_in_plug_hdr.h
++++ b/IGraphics/IGraphics_include_in_plug_hdr.h
+@@ -30,7 +30,7 @@
+ #elif defined IGRAPHICS_GLES3
+   #if defined OS_IOS
+     #include <libGLESv2/angle_gl.h>
+-  #elif defined OS_WEB
++  #elif defined OS_WEB || defined OS_LINUX
+     #include <GLES3/gl3.h>
+   #endif
+ #elif defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+diff --git a/IGraphics/IGraphics_include_in_plug_src.h b/IGraphics/IGraphics_include_in_plug_src.h
+index b9c37071b..04cb447b8 100644
+--- a/IGraphics/IGraphics_include_in_plug_src.h
++++ b/IGraphics/IGraphics_include_in_plug_src.h
+@@ -88,6 +88,11 @@
+     RegisterGraphicsInstance(pGraphics);
+     return pGraphics;
+   }
++  #elif defined OS_LINUX
++  IGraphics* MakeGraphics(IGEditorDelegate& dlg, int w, int h, int fps = 0, float scale = 1.)
++  {
++    return new IGraphicsLinux(dlg, w, h, fps, scale);
++  }
+   #else
+     #error "No OS defined!"
+   #endif
+diff --git a/IGraphics/IGraphics_select.h b/IGraphics/IGraphics_select.h
+index 5ac54119d..503bf4151 100644
+--- a/IGraphics/IGraphics_select.h
++++ b/IGraphics/IGraphics_select.h
+@@ -28,7 +28,7 @@
+     #define IGRAPHICS_GL
+     #if defined OS_IOS
+       #include <libGLESv2/angle_gl.h>
+-    #elif defined OS_WEB
++    #elif defined OS_WEB || defined OS_LINUX
+       #include <GLES3/gl3.h>
+     #endif
+   #elif defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+diff --git a/IPlug/IPlugTimer.cpp b/IPlug/IPlugTimer.cpp
+index eab7523d7..7370ca315 100644
+--- a/IPlug/IPlugTimer.cpp
++++ b/IPlug/IPlugTimer.cpp
+@@ -143,4 +143,57 @@ void Timer_impl::TimerProc(void* userData)
+   Timer_impl* itimer = (Timer_impl*) userData;
+   itimer->mTimerFunc(*itimer);
+ }
++#elif defined OS_LINUX
++
++#include <chrono>
++
++WDL_PtrList<Timer_impl> Timer_impl::sTimers;
++
++static uint64_t NowMs()
++{
++  using namespace std::chrono;
++  return (uint64_t) duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
++}
++
++Timer* Timer::Create(ITimerFunction func, uint32_t intervalMs)
++{
++  return new Timer_impl(func, intervalMs);
++}
++
++Timer_impl::Timer_impl(ITimerFunction func, uint32_t intervalMs)
++: mTimerFunc(func)
++, mIntervalMs(intervalMs)
++, mNextMs(NowMs() + intervalMs)
++{
++  sTimers.Add(this);
++}
++
++Timer_impl::~Timer_impl()
++{
++  Stop();
++}
++
++void Timer_impl::Stop()
++{
++  sTimers.DeletePtr(this);
++}
++
++void Timer_impl::RunTimers()
++{
++  const uint64_t now = NowMs();
++
++  for (auto i = 0; i < sTimers.GetSize(); i++)
++  {
++    Timer_impl* pTimer = sTimers.Get(i);
++
++    if (now < pTimer->mNextMs)
++      continue;
++
++    pTimer->mNextMs = now + pTimer->mIntervalMs; // late ticks are dropped, not caught up
++    pTimer->mTimerFunc(*pTimer);
++
++    if (sTimers.Get(i) != pTimer) // it stopped itself
++      i--;
++  }
++}
+ #endif
+diff --git a/IPlug/IPlugTimer.h b/IPlug/IPlugTimer.h
+index 1f76348df..ac1573a98 100644
+--- a/IPlug/IPlugTimer.h
++++ b/IPlug/IPlugTimer.h
+@@ -95,6 +95,22 @@ private:
+   long ID = 0;
+   ITimerFunction mTimerFunc;
+ };
++#elif defined OS_LINUX
++/** No platform run loop is assumed: the application calls RunTimers() from its main loop (main thread). */
++class Timer_impl : public Timer
++{
++public:
++  Timer_impl(ITimerFunction func, uint32_t intervalMs);
++  ~Timer_impl();
++  void Stop() override;
++  static void RunTimers();
++
++private:
++  static WDL_PtrList<Timer_impl> sTimers;
++  ITimerFunction mTimerFunc;
++  uint32_t mIntervalMs;
++  uint64_t mNextMs = 0;
++};
+ #else
+   #error NOT IMPLEMENTED
+ #endif

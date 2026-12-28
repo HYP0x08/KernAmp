@@ -25,6 +25,12 @@
 #include "KernAmpConfig.h"
 #include "panel/RackEngine.h"
 #include "panel/RackPanel.h"
+#if defined OS_LINUX
+#include "panel/TouchPanel.h"
+#include "panel/TouchRigList.h"
+#include "AudioSettingsView.h"   // linux/
+#include "SpeedTestView.h"
+#endif
 #include "panel/RigManagerView.h"
 #include "IrConvolver.h"
 #include "Dsp24.h"
@@ -82,8 +88,16 @@ enum EControlTags
   kCtrlSizeBtn,   // "Size" button: window scale menu
   kCtrlRmLinkBtn, // "RM Link" button: Rig Manager network device on / off (this instance)
   kCtrlFxButtons, // effect buttons I-IIII (the Remote's), with LEDs; right-click: assignment page
-  kCtrlSegmentsBtn // "Segments..." button: the folder with the user's DSP segment files
+  kCtrlSegmentsBtn, // "Segments..." button: the folder with the user's DSP segment files
+  kCtrlAudioStatus, // Linux app: the sound card in use (linux/main.cpp), below the status line
+  kCtrlSpeedTest,  // Linux app: speed test (linux/SpeedTestView.h, over the panel)
+  kCtrlAudioSettings // Linux app: sound card, block size... (linux/AudioSettingsView.h, over the panel)
 };
+
+#if defined OS_LINUX
+std::string LinuxAudioStatus();   // linux/main.cpp
+double LinuxAudioDelayMs();
+#endif
 
 using namespace iplug;
 using namespace igraphics;
@@ -102,6 +116,14 @@ public:
   void ButtonPressed(kernamp::RackButton b) override;
   void ToggleRigManager();
   void ToggleDspInfo();
+  void SetDspModel(const std::string& model);
+  void SetTuner(bool on);
+#if defined OS_LINUX
+  void LayoutTouch(IGraphics* g);
+  using RigListView = kernamp::TouchRigList;     // the control tagged kCtrlRigMgr
+#else
+  using RigListView = kernamp::RigManagerView;
+#endif
   void ImportKaos(const std::string& kaosPath);   // the "Import kaos.bin..." step without the file dialog
   // Uses dir as the DSP segment folder if it holds segment files (saved, engine re-warmed); false = none there.
   bool SetSegmentFolder(const std::string& dir);
@@ -147,6 +169,7 @@ private:
 #endif
   IPopupMenu mSizeMenu;
   void UpdateStatusText();
+  double DspDelayMs() { return GetParam(kLiveMode)->Bool() ? 2.9 : 4.4; }   // input to output, inside the firmware
   void ToggleRmLink();
   void UpdateRmLinkButton();
   void RedrawPanel();

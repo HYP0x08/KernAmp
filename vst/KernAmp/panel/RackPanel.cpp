@@ -5,8 +5,7 @@
 // ("NOISE GATE", "STOMPS", ...) name the physical controls; everything the LCD and LEDs show comes from
 // PanelState, i.e. from the user's firmware resources and rig (see PanelModel / FirmwareUi).
 #include "RackPanel.h"
-
-#include "nanovg.h"
+#include "PanelArt.h"
 
 #include <chrono>
 #include <cmath>
@@ -40,8 +39,7 @@ constexpr float softKeyX(int i) { return kLcdX + (104.f * i + 52.f) * kLcdW / 41
 // Every knob on the device is an endless rotary encoder (no end stops; the value lives in the unit and
 // shows on the LCD / the GAIN LED ring). `detent`: steps one item per click (TYPE, BROWSE); the others
 // change their parameter continuously.
-struct KnobDef { float cx, cy, d; int ticks; bool ring, detent; const char* arc; float arcSize; const char* label; float lx, ly; };
-const KnobDef kKnobs[(int)RackKnob::Count] = {
+const RackPanel::KnobDef kKnobs[(int)RackKnob::Count] = {
     {330, 140, 54, 11, false, false, "NOISE GATE", 11.5f, nullptr, 0, 0},
     {1050, 140, 54, 11, false, false, "MASTER VOLUME", 11.5f, nullptr, 0, 0},
     {482.5f, 166, 37, 0, false, true, nullptr, 0, "TYPE", 519, 136.5f},
@@ -110,6 +108,11 @@ IColor rgbColor(uint32_t rgb) { return IColor(255, (rgb >> 16) & 255, (rgb >> 8)
 // 132 (the ring LEDs, a yellower green) and 162, the DELAY / REVERB fields and the RIG cross almost grey.
 // Each now keeps its lightness, on this hue.
 constexpr float kGreenHue = 156.f;
+
+}  // namespace
+
+namespace art {
+
 uint32_t green(float sat, float light) {   // HSL, hue kGreenHue
   const float c = (1.f - std::fabs(2.f * light - 1.f)) * sat, hp = kGreenHue / 60.f;
   const float x = c * (1.f - std::fabs(std::fmod(hp, 2.f) - 1.f)), m = light - c / 2;
@@ -141,20 +144,28 @@ float pwm(int group, int idx) {
   return 1.f - depth[group] * (0.65f * w * w + 0.35f * j);
 }
 
-}  // namespace
+}  // namespace art
+
+using namespace art;
 
 RackPanel::RackPanel(const IRECT& bounds, RackHost* host) : IControl(bounds), mHost(host) {
+  mKnobs = kKnobs;
+  mLcdX = kLcdX; mLcdY = kLcdY; mLcdW = kLcdW;
   mDblAsSingleClick = true;   // PAGE / RIG keys are pressed quickly in succession
 }
 
 void RackPanel::Draw(IGraphics& g) {
   NVGcontext* vg = (NVGcontext*)g.GetDrawContext();
-  if (vg != mVg) { mVg = vg; mLcdImg = -1; mGrainImg = -1; mLcdRev = 0xFFFFFFFF; }
+  UseContext(vg);
   DrawPanel(g);
   DrawLcd(g);
   for (int b = 0; b < (int)RackButton::Count; ++b) mLight[(size_t)b] = mHost->ButtonLight((RackButton)b);
   for (int b = 0; b < (int)RackButton::Count; ++b) DrawButton(g, b);
   for (int k = 0; k < (int)RackKnob::Count; ++k) DrawKnob(g, k);
+}
+
+void RackPanel::UseContext(void* vg) {
+  if (vg != mVg) { mVg = vg; mLcdImg = -1; mGrainImg = -1; mLcdRev = 0xFFFFFFFF; }
 }
 
 void RackPanel::DrawArcText(IGraphics& g, const char* text, float cx, float cy, float r, float size) {
@@ -183,9 +194,9 @@ void RackPanel::DrawArcText(IGraphics& g, const char* text, float cx, float cy, 
   }
 }
 
-namespace {
+namespace art {
 
-NVGcolor rgba(uint32_t rgb, float a = 1.f) {
+NVGcolor rgba(uint32_t rgb, float a) {
   return nvgRGBAf(((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, a);
 }
 
@@ -214,7 +225,7 @@ void fillRR(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcolo
 
 // an LED: a small domed lens. Off it is milky grey (the photo shows the unlit domes clearly against
 // the green print), lit it takes the module colour with a white-hot core and a soft bloom.
-void led(NVGcontext* vg, float cx, float cy, float r, bool on, uint32_t rgb, float k = 1.f) {
+void led(NVGcontext* vg, float cx, float cy, float r, bool on, uint32_t rgb, float k) {
   if (on) {   // k: PWM brightness (pwm())
     NVGpaint glow = nvgRadialGradient(vg, cx, cy, r * 0.6f, r * 3.2f, rgba(rgb, 0.5f * k * k), rgba(rgb, 0.f));
     nvgBeginPath(vg); nvgCircle(vg, cx, cy, r * 3.2f); nvgFillPaint(vg, glow); nvgFill(vg);
@@ -240,7 +251,7 @@ void boldText(IGraphics& g, const IText& t, const char* s, const IRECT& r, float
   g.DrawText(t, s, r);
 }
 
-}  // namespace
+}  // namespace art
 
 void RackPanel::DrawPanel(IGraphics& g) {
   NVGcontext* vg = (NVGcontext*)mVg;
@@ -612,7 +623,7 @@ void RackPanel::DrawButton(IGraphics& g, int b) {
 
 void RackPanel::DrawKnob(IGraphics& g, int k) {
   NVGcontext* vg = (NVGcontext*)mVg;
-  const KnobDef& d = kKnobs[k];
+  const KnobDef& d = mKnobs[k];
   const float s = S(), cx = X(d.cx), cy = Y(d.cy), r = d.d / 2 * s;   // r: the cap
   const double v = mHost->KnobValue((RackKnob)k);   // for the GAIN LED ring
   // Seen from the front a knob is a big grey cap with a wavy (fluted) outline catching a bright rim of
@@ -633,7 +644,7 @@ void RackPanel::DrawKnob(IGraphics& g, int k) {
   if (d.ring)
     for (int i = 0; i < 11; ++i) {
       const float a = (float)((-135 + 27.0 * i) * kPi / 180.0);
-      led(vg, cx + (r + 12 * s) * std::sin(a), cy - (r + 12 * s) * std::cos(a), 3.4f * s, v > 0.001 && i <= (int)std::lround(v * 10),
+      led(vg, cx + (r + 12 * d.ringK * s) * std::sin(a), cy - (r + 12 * d.ringK * s) * std::cos(a), 3.4f * d.ringK * s, v > 0.001 && i <= (int)std::lround(v * 10),
           green(0.78f, 0.55f), pwm(0, 20 + k * 11 + i));
     }
   if (d.arc) DrawArcText(g, d.arc, d.cx, d.cy, d.d / 2 + (d.ticks ? 17.f : 9.f), d.arcSize);
@@ -679,13 +690,13 @@ void RackPanel::DrawLcd(IGraphics& g) {
   NVGcontext* vg = (NVGcontext*)mVg;
   const float s = S();
   // bezel: a light silver frame around a thin dark recess, as on the device
-  const float lh0 = kLcdW * 96.f / 416.f;   // LCD height in design units
-  const float bx = X(kLcdX - 9), by = Y(kLcdY - 9), bw = (kLcdW + 18) * s, bh = (lh0 + 18) * s;
+  const float lh0 = mLcdW * 96.f / 416.f;   // LCD height in design units
+  const float bx = X(mLcdX - 9), by = Y(mLcdY - 9), bw = (mLcdW + 18) * s, bh = (lh0 + 18) * s;
   shadow(vg, bx, by, bw, bh, 5 * s, 4 * s, 2 * s, 0.6f);
   fillRR(vg, bx, by, bw, bh, 5 * s, nvgLinearGradient(vg, 0, by, 0, by + bh, rgba(0xF2F6F8), rgba(0xA4ABAF)));
   nvgBeginPath(vg); nvgRoundedRect(vg, bx + 0.5f, by + 0.5f, bw - 1, bh - 1, 5 * s);
   nvgStrokeColor(vg, nvgRGBAf(0, 0, 0, 0.45f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
-  const float ix = X(kLcdX - 3), iy = Y(kLcdY - 3), iw = (kLcdW + 6) * s, ih = (lh0 + 6) * s;
+  const float ix = X(mLcdX - 3), iy = Y(mLcdY - 3), iw = (mLcdW + 6) * s, ih = (lh0 + 6) * s;
   fillRR(vg, ix, iy, iw, ih, 2.5f * s, nvgLinearGradient(vg, 0, iy, 0, iy + ih, rgba(0x3A3E41), rgba(0x6E7478)));
 
   // the LCD: 416 x 96 framebuffer -> dot texture (3x3 dot + 1 texel gap per pixel), unlit dots faintly
@@ -730,7 +741,7 @@ void RackPanel::DrawLcd(IGraphics& g) {
     mLcdImg = nvgCreateImageRGBA(vg, TW, TH, NVG_IMAGE_GENERATE_MIPMAPS, mLcdTex.data());
     mLcdRev = mLcd.revision();
   }
-  const float lx = X(kLcdX), ly = Y(kLcdY), lw = kLcdW * s, lh = lh0 * s;
+  const float lx = X(mLcdX), ly = Y(mLcdY), lw = mLcdW * s, lh = lh0 * s;
   nvgBeginPath(vg); nvgRect(vg, lx, ly, lw, lh);
   nvgFillPaint(vg, nvgImagePattern(vg, lx, ly, lw, lh, 0, mLcdImg, 1.f));
   nvgFill(vg);
