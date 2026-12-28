@@ -186,13 +186,16 @@ void KemperCore::Impl::installEsaiCallbacks()
                 f[sl][r] = 0;
     });
 
+    // a sample as the 24-bit word of an ADC that clips at full scale
+    static const auto adcWord = [](int32_t x) { return (TWord)(std::min(std::max(x, -0x800000), 0x7fffff) & 0xffffff); };
+
     // RX callback: feed input from the caller's buffer.
     // Called once per audio frame by the ESAI.
     esai.setReadRxCallback([this](uint64_t&, Audio::RxFrame& f) {
         // rxBuf (renderBlock()'s whole-buffer path) takes priority when set; otherwise fall
         // back to nextRxSample (setNextRxSample()'s single-sample path) -- e.g. a round-robin
         // dual-core driver that doesn't use renderBlock()'s per-block frame loop at all.
-        // Both are already in 24-bit signed format from the caller.
+        // Both are signed, 24-bit full scale = slot 0 full scale (louder is allowed, see below).
         // A single exec step can run for many frames: the interpreter runs a whole DO loop in one call, and the
         // firmware's boot-time linker loop lasts ~1800 frames. The buffer only covers the frames the caller asked
         // for, so past its end the input is silence. Before 2026-11-18 it read on past the caller's buffer and fed
@@ -202,7 +205,7 @@ void KemperCore::Impl::installEsaiCallbacks()
         // return level search succeed (slot 3's role is unknown; it stays silent)
         const TWord ret = (TWord)((retBuf && rxBuf && rxPos < rxLen ? retBuf[rxPos] : 0) & 0xffffff);
         rxPos++;
-        const TWord v = (TWord)(v24 & 0xffffff);
+        const TWord v = adcWord(v24);
         if (f.size() < 8) f.resize(8);
         // The firmware reads only RX0 (fast interrupt P:$39) but takes two TDM slots of it as the guitar input:
         // two ADC channels of the same jack, slot 1 with 24 dB (x1/16) less gain than slot 0. An envelope-driven
@@ -211,8 +214,11 @@ void KemperCore::Impl::installEsaiCallbacks()
         // -18.9 dB from -40 to 0 dBFS input, crest factor kept); the same sample in both slots turned the input
         // stage into a level-dependent expander (+20 dB of gain change over that range), and slot 0 alone made the
         // main path go silent from about -6 dBFS on. The other slots carry nothing here, so they stay silent.
-        // The caller's sample is the slot 0 (high gain) channel.
-        const TWord v1 = (TWord)((v24 >> 4) & 0xffffff);
+        // The caller's sample is the slot 0 (high gain) channel. 2026-12-28: it may go past 24-bit full scale, up to
+        // +24 dB: slot 0 then clips like the ADC it stands for, and slot 1 is taken from the unclipped sample (its ADC has
+        // 24 dB more headroom), so a loud guitar crosses over to a clean slot 1 as on the device. Within 24 bits nothing
+        // changes. Before, slot 0 wrapped around and a caller had to clip both channels to be safe.
+        const TWord v1 = adcWord(v24 >> 4);
         for (uint32_t sl = 0; sl < f.size(); ++sl)
             for (uint32_t r = 0; r < Audio::RxRegisterCount; ++r)
                 f[sl][r] = sl == 0 ? v : sl == 1 ? v1 : sl == 2 ? ret : 0;

@@ -34,6 +34,7 @@
 #include "panel/RigManagerView.h"
 #include "IrConvolver.h"
 #include "Dsp24.h"
+#include "InputStage.h"
 #include <memory>
 #include <mutex>
 #include "panel/DspInfoView.h"
@@ -69,6 +70,7 @@ enum EParams
   kOutputGain, // output makeup gain (dB) applied AFTER the DSP; not an NRPN
   kTempoSync,  // the rig tempo (Patch/Tempo) follows the host's tempo (RackEngine host tempo)
   kLiveMode,   // Live mode: the DSP's output latency 4.4 -> 2.9 ms (RackEngine::SetLiveMode); not automatable
+  kInputStage, // the Profiler's analog guitar input in front of the ADC (InputStage.h); off = the raw input before 0.2.1
   kNumParams
 };
 static constexpr int kNumNrpnParams = kOutputGain;  // the NRPN params are [0, kOutputGain)
@@ -170,6 +172,7 @@ private:
   IPopupMenu mSizeMenu;
   void UpdateStatusText();
   double DspDelayMs() { return GetParam(kLiveMode)->Bool() ? 2.9 : 4.4; }   // input to output, inside the firmware
+  void SetInputStage(bool on);                 // the kInputStage parameter, from the DSP Info page
   void ToggleRmLink();
   void UpdateRmLinkButton();
   void RedrawPanel();
@@ -199,7 +202,10 @@ private:
   std::chrono::steady_clock::time_point mNoAudioSince{};   // UI: kWarming without an audio block since then
   double mDspFramesAccum = 0.0;          // fractional 44.1k frames carried across blocks
 
-  std::vector<int32_t> mDspIn;           // mono 24-bit input @ 44.1k
+  std::vector<int32_t> mDspIn;           // mono input @ 44.1k, 24-bit full scale (up to 24 dB more, see InputStage.h)
+  kernamp::InputStage mInputStage;       // audio thread
+  bool mInputStageOn = false;            // audio thread: kInputStage as of the last block
+  int32_t GuitarWord(double x) { return mInputStageOn ? mInputStage.Process(x) : kernamp::ToDsp24(x); }
   std::vector<int32_t> mDspOutL, mDspOutR; // stereo 24-bit output @ 44.1k
   // PROFILER mode: the Return (input R -> RX slot 2) and the Send (TX slot 0 -> output R), 24-bit @ 44.1k
   std::vector<int32_t> mDspRet, mDspSend;

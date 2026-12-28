@@ -76,7 +76,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "macOS build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test input_stage_test rm_net_test
           -- -quiet
 
       - name: Engine unit tests (arm64 JIT)
@@ -96,7 +96,7 @@ jobs:
 
       - name: Resampler and Rig Manager protocol tests
         run: |
-          for t in resampler_test rm_net_test; do
+          for t in resampler_test input_stage_test rm_net_test; do
             exe="$(find build/vst -type f -perm -u+x -name "$t" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done
@@ -183,7 +183,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "Windows build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 dsp56kTestRunner resampler_test input_stage_test rm_net_test
           -- -m -v:m -nologo
 
       - name: Engine unit tests (x86-64 JIT)
@@ -193,7 +193,7 @@ jobs:
 
       - name: Resampler and Rig Manager protocol tests
         run: |
-          for t in resampler_test rm_net_test; do
+          for t in resampler_test input_stage_test rm_net_test; do
             exe="$(find build/vst -type f -name "$t.exe" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done

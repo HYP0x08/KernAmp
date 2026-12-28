@@ -72,9 +72,14 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
 
 - **Firmware:** tested with Profiler OS **14.2.1** and **14.2.2** (MK1 and MK2 rig streams). Some engine
   constants are specific to these versions, so other versions are not expected to work.
-- **Sound:** the output levels, input stage and cabinet path were fixed after detailed engine work. There has
-  been no systematic A/B comparison with a real Profiler since then. Comparisons with the same rig, the same DI
+- **Sound:** the output levels, input stage and cabinet path were fixed after detailed engine work. A user's A/B
+  against a Profiler Player found the input about 12 dB too low; that is corrected (see *Input level*), but the
+  corrected version has not been compared with a real Profiler yet. Comparisons with the same rig, the same DI
   track and the same output on both sides are the most useful contribution right now.
+- **Input level:** a DI recorded over the Profiler's USB or S/PDIF, with Clean Sens at 0 dB, drives the amp in KernAmp
+  as it does on the device. If the rig had another Clean Sens value while you recorded, change the DI by the
+  opposite amount. Projects saved with 0.2.0 or older keep the old, lower and duller input; *DSP Info > Guitar input*
+  switches it.
 - **Tested without a host or pedals:** several features have only been checked by the headless end-to-end
   tests: saving and reopening projects, real expression pedals and MIDI controllers, and the effect-button modes.
 - **Not supported: making a profile with Profiling 2.0** (the MK2 "native" profiling process). Rigs that were
@@ -306,7 +311,8 @@ and serves as the correctness reference.
    DSP's serial host interface (SHI) at the hardware's pace; sending it faster than the real device knocks the
    firmware out of step.
 3. Guitar audio goes into the ESAI receive slots the way the Profiler's two input ADCs deliver it: slot 1
-   carries the same signal 24 dB lower. The firmware crossfades between the two by input level.
+   carries the same signal 24 dB lower. The firmware crossfades between the two by input level. In front of them,
+   KernAmp adds the treble boost of the device's analog input, which the firmware takes away again.
 4. The firmware's output comes out of the ESAI transmit slots. The main stereo output is slots 2 and 3.
 5. Knob and MIDI changes become the parameter messages (NRPN in SysEx) that the ARM side would send. Values the
    DSP reports back (tempo, looper state, profiling results) come out of the SHI transmit ring.

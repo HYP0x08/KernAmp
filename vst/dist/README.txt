@@ -22,6 +22,9 @@ The first time you open KernAmp, click "Import kaos.bin..." (on a phone: MENU, t
 settings folder, takes the DSP program and the panel resources from it and exports the factory rigs. After a
 few seconds the status line reads "ready". You can also load your own .kipr / .krig rigs.
 
+Input level: a direct guitar track recorded over the Profiler's USB or S/PDIF (Clean Sens at 0 dB) drives the amp as it
+does on the Profiler. Projects saved with 0.2.0 or older keep their old, lower input; DSP Info > Guitar input switches it.
+
 Settings and imported data are kept here, and every instance shares them:
   macOS:   ~/Library/Application Support/KernAmp/
   Windows: %APPDATA%\KernAmp\

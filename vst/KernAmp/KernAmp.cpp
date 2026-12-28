@@ -164,6 +164,9 @@ KernAmp::KernAmp(const InstanceInfo& info)
   GetParam(kTempoSync)->InitBool("Tempo Sync", true);
   // Live mode (2026-11-19): saved with the project, not automatable (switching it re-warms the engine)
   GetParam(kLiveMode)->InitBool("Live Mode", false, "", IParam::kFlagCannotAutomate);
+  // The Profiler's analog guitar input (2026-12-28, InputStage.h): a DI drives the amp as it does on the device. Off = the
+  // input as it was before (12 dB lower in the bass, 20 dB in the treble), which projects saved before this keep.
+  GetParam(kInputStage)->InitBool("Kemper Input Level", true, "", IParam::kFlagCannotAutomate);
 
   for (int p = 0; p < kNumNrpnParams; ++p) { mLastSent[p] = -1; mRigValue[p].store(-1); }
 
@@ -295,6 +298,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     auto* dspInfo = new kernamp::DspInfoView(b.GetFromTop(kernamp::RackPanel::kH), mRack,
       [this](const std::string& model) { SetDspModel(model); },
       [this]() { RedrawPanel(); });
+    dspInfo->SetInputLevel([this] { return GetParam(kInputStage)->Bool(); }, [this](bool on) { SetInputStage(on); });
     pGraphics->AttachControl(dspInfo, kCtrlDspInfo);
     dspInfo->Hide(true);
 
@@ -357,6 +361,7 @@ void KernAmp::LayoutTouch(IGraphics* g)
   g->AttachControl(rigMgr, kCtrlRigMgr);
   rigMgr->Hide(true);
   auto* dspInfo = new kernamp::DspInfoView(b, mRack, [this](const std::string& model) { SetDspModel(model); }, [this] { RedrawPanel(); }, 1.4f);
+  dspInfo->SetInputLevel([this] { return GetParam(kInputStage)->Bool(); }, [this](bool on) { SetInputStage(on); });
   g->AttachControl(dspInfo, kCtrlDspInfo);
   dspInfo->Hide(true);
   auto* speed = new kernamp::SpeedTestView(b, mRack, [this] { RedrawPanel(); });
@@ -370,6 +375,12 @@ void KernAmp::LayoutTouch(IGraphics* g)
 #endif
 
 // MK1 / MK2 (DSP Info): stored, engine re-warmed
+void KernAmp::SetInputStage(bool on)
+{
+  GetParam(kInputStage)->Set(on ? 1.0 : 0.0);
+  SendParameterValueFromUI(kInputStage, on ? 1.0 : 0.0);   // the host saves it with the project
+}
+
 void KernAmp::SetDspModel(const std::string& model)
 {
   mConfig.model = model;
@@ -694,10 +705,12 @@ bool KernAmp::ConstrainEditorResize(int& w, int& h) const
 // UnserializeState returns.
 namespace {
 constexpr int32_t kStateMagic = 0x5A504832;   // "ZPH2"
-constexpr int32_t kStateVersion = 5;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
+constexpr int32_t kStateVersion = 6;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
                                               // something (1538); before, its saved value is not a choice;
                                               // 4: + the Live Mode parameter (kNumParams params; before: 10)
                                               // 5: + the impulse-response cabinet (its path, after the params)
+                                              // 6: + the Kemper Input Level parameter (before: 11, and it was off)
+constexpr int kPreInputStageParams = 11;      // kGain .. kLiveMode, the layout before kInputStage
 constexpr int kPreLiveStateParams = 10;       // kGain .. kTempoSync, the layout before kLiveMode
 constexpr int kLegacyStateParams = 9;         // kGain .. kOutputGain, the layout before kTempoSync
 }
@@ -742,6 +755,7 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
       pos = chunk.Get(&v, pos);
       if (pos >= 0) GetParam(p)->Set(v);
     }
+    GetParam(kInputStage)->Set(0.0);   // mixed with the raw input, see kInputStage below
     OnParamReset(kPresetRecall);
     LEAVE_PARAMS_MUTEX
     // Builds before 2026-11-18 did not seed the mirrored params from the rig, so their projects saved the
@@ -825,7 +839,7 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
   // The parameters this version saved -- not iPlug2's UnserializeParams, which reads as many as there are now:
   // a state from before kLiveMode has 10, and the VST3 wrapper's bypass flag follows right after them.
   {
-    const int count = version >= 4 ? (int)kNumParams : kPreLiveStateParams;
+    const int count = version >= 6 ? (int)kNumParams : version >= 4 ? kPreInputStageParams : kPreLiveStateParams;
     ENTER_PARAMS_MUTEX
     for (int p = 0; p < count && pos >= 0; ++p)
     {
@@ -833,6 +847,9 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
       pos = chunk.Get(&v, pos);
       if (pos >= 0) GetParam(p)->Set(v);
     }
+    // A project from before the analog input stage (version < 6) was mixed with the raw input: it keeps it, so that it
+    // sounds as it was saved. The DSP Info page ("Guitar input") turns it on.
+    if (version < 6) GetParam(kInputStage)->Set(0.0);
     OnParamReset(kPresetRecall);
     LEAVE_PARAMS_MUTEX
   }
@@ -1379,6 +1396,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   mRack.SendHostTempo(*core);   // after the panel's writes: the host tempo wins over a stale one in the ring
 
   const double outGain = DBToAmp(GetParam(kOutputGain)->Value());
+  // the guitar as the ADC gets it (GuitarWord below; the profiling Return is not a guitar input and stays as it is)
+  if (const bool stage = GetParam(kInputStage)->Bool(); stage != mInputStageOn) { mInputStage.Reset(); mInputStageOn = stage; }
   // PROFILER mode: input R is the Return from the reference amp, output R the Send to it (stereo I/O kept:
   // an extra bus would change the plug-in's layout in existing projects)
   const bool profIo = mRack.ProfilingIo();
@@ -1393,7 +1412,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   {
     // 1:1 fast path (the tested configuration).
     for (int s = 0; s < nFrames; ++s)
-      mDspIn[s] = ToDsp24(nIn > 0 ? inputs[0][s] : (sample)0);
+      mDspIn[s] = GuitarWord(nIn > 0 ? inputs[0][s] : (sample)0);
     if (profIo)
       for (int s = 0; s < nFrames; ++s)
         mDspRet[s] = ToDsp24(retIn ? retIn[s] : (sample)0);
@@ -1438,7 +1457,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       if ((size_t)k > mDspIn.size()) { mDspIn.resize((size_t)k); mDspOutL.resize((size_t)k); mDspOutR.resize((size_t)k); mDspRet.resize((size_t)k); mDspSend.resize((size_t)k); }
       for (int j = 0; j < k; ++j)
       {
-        mDspIn[(size_t)j] = ToDsp24(i0[j]);
+        mDspIn[(size_t)j] = GuitarWord(i0[j]);
         if (profIo) mDspRet[(size_t)j] = ToDsp24(i1[j]);
       }
       core->setProfilingIo(profIo ? mDspRet.data() : nullptr, profIo ? mDspSend.data() : nullptr);
@@ -1491,7 +1510,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     i1 = std::clamp(i1, 0, nFrames - 1);
     const sample a = nIn > 0 ? inputs[0][i0] : (sample)0;
     const sample b = nIn > 0 ? inputs[0][i1] : (sample)0;
-    mDspIn[j] = ToDsp24(a + (b - a) * frac);
+    mDspIn[j] = GuitarWord(a + (b - a) * frac);
     if (profIo)
     {
       const sample ra = retIn ? retIn[i0] : (sample)0;
@@ -1605,6 +1624,8 @@ void KernAmp::DumpUiTestState(const std::string& name)
   o << "lcd.home " << L.home << "\nlcd.message " << L.message << "\nlcd.title " << L.title << "\nlcd.subtitle " << L.subtitle
     << "\nlcd.info " << L.info1 << " | " << L.info2 << "\n";
   o << "lcd.popup " << (L.popup ? L.popupLabel + " = " + L.popupValue : std::string()) << "\n";
+  o << "inputlevel " << GetParam(kInputStage)->Bool() << "\n";   // Kemper Input Level (InputStage.h)
+  o << "rate " << mHostSampleRate << (mHostRateOn ? " resampled" : "") << "\n";
   o << "looper " << mRack.LooperState() << "\n";   // the DSP's looper state (RackEngine::LooperState)
   for (int i = 0; i < 4; ++i) {
     const auto led = mRack.EffectButtonLed(i);
@@ -1649,6 +1670,21 @@ void KernAmp::RunUiTestStep()
   else if (cmd == "dspinfo") { ToggleDspInfo(); }     // the "DSP Info" button
   else if (cmd == "rmlink") { ToggleRmLink(); }       // the "RM Link" button
   else if (cmd == "live") { ToggleLiveMode(); }       // the "Live" button
+  else if (cmd == "inputlevel") { int v = 1; in >> v; SetInputStage(v != 0); }   // the "Kemper Input Level" parameter
+  else if (cmd == "savestate" || cmd == "loadstate")   // the project state a host keeps, to / from a file
+  {
+    std::string f; std::getline(in >> std::ws, f);
+    IByteChunk c;
+    if (cmd == "savestate") { SerializeState(c); std::ofstream(f, std::ios::binary).write((const char*)c.GetData(), c.Size()); }
+    else
+    {
+      std::ifstream i(f, std::ios::binary);
+      const std::string b((std::istreambuf_iterator<char>(i)), std::istreambuf_iterator<char>());
+      c.PutBytes(b.data(), (int)b.size());
+      const int end = UnserializeState(c, 0);
+      std::ofstream(f + ".read") << end << " of " << b.size() << "\n";
+    }
+  }
   else if (cmd == "fx") { int i = 0, v = 0; in >> i >> v; mRack.EffectButton(i, v != 0); FlushPanelWrites(); RedrawPanel(); }   // effect key press 1 / release 0
   else if (cmd == "fxpage") { int i = 0; in >> i; mRack.OpenEffectButtonPage(i); RedrawPanel(); }   // its assignment page (right-click)
   else if (cmd == "mode") { int m = 2; in >> m; SetMode(m); }   // the mode knob: 0 off .. 4 profiler

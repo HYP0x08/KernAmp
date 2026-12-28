@@ -74,6 +74,8 @@ IRECT DspInfoView::modelRect() const {
   return IRECT(mRECT.L + (kPad + 70) * m_k, mRECT.T + (kHeadH + 22) * m_k, mRECT.L + (kPad + 230) * m_k, mRECT.T + (kHeadH + 22 + kRow + 4) * m_k);
 }
 
+IRECT DspInfoView::inputRect() const { return modelRect().GetVShifted((kRow + 6) * m_k); }
+
 void DspInfoView::Open() {
   m_segDir = m_engine.Settings().segDir;
   m_segs.clear();
@@ -133,7 +135,16 @@ void DspInfoView::Draw(IGraphics& g) {
     const std::string model = m_engine.Settings().model;
     g.DrawText(IText(12.f * k, kAccent, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
                ("Profiler " + model + "   (click: " + (model == "MK2" ? "MK1" : "MK2") + ")").c_str(), mr.GetHPadded(-6.f));
-    y += kRow + 6;
+    y += 6 * k + kRow;
+  }
+  if (m_input) {
+    const IRECT ir = inputRect();
+    const bool on = m_input();
+    g.FillRoundRect(IColor(255, 40, 43, 49), ir, 4.f);
+    g.DrawText(lab, "Guitar input", IRECT(x, ir.T, x + 78 * k, ir.B));
+    g.DrawText(IText(12.f * k, kAccent, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
+               on ? "Profiler   (click: raw)" : "raw   (click: Profiler)", ir.GetHPadded(-6.f));
+    y = ir.B + 4 * k;
   }
   line(x, y, "OS", fw.loaded() ? get("Version.Number") : "-");
   line(x, y, "DSP build", fw.loaded() ? get("Version.DSP") : "-");
@@ -221,6 +232,7 @@ void DspInfoView::Draw(IGraphics& g) {
 void DspInfoView::OnMouseDown(float x, float y, const IMouseMod& mod) {
   if (closeRect().Contains(x, y)) { Hide(true); if (m_onClose) m_onClose(); return; }
   if (modelRect().Contains(x, y) && m_onModel) m_onModel(m_engine.Settings().model == "MK2" ? "MK1" : "MK2");
+  if (m_onInput && inputRect().Contains(x, y)) { m_onInput(!m_input()); SetDirty(false); }
 }
 
 bool DspInfoView::OnKeyDown(float x, float y, const IKeyPress& key) {

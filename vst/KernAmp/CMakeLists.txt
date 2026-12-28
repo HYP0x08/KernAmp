@@ -187,6 +187,15 @@ if(MSVC)
   target_compile_definitions(dsp_bench PRIVATE _USE_MATH_DEFINES NOMINMAX)
 endif()
 
+# The Profiler's analog guitar input (InputStage.h): inverse of the firmware's measured input response, headroom, NaN. No data needed.
+add_executable(input_stage_test tests/input_stage_test.cpp)
+target_include_directories(input_stage_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(input_stage_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if(MSVC)
+  set_property(TARGET input_stage_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  target_compile_definitions(input_stage_test PRIVATE NOMINMAX)
+endif()
+
 # Host rate <-> 44.1 kHz conversion (HostRate.cpp): response, aliasing, imaging, block-size independence. No data needed.
 add_executable(resampler_test tests/resampler_test.cpp HostRate.cpp)
 target_include_directories(resampler_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

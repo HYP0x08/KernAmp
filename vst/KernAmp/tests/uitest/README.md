@@ -21,6 +21,8 @@ Script steps (coordinates in the 1400 x 392 panel design space; `#` starts a com
 | `pc n` | a MIDI Program Change with data byte n (0..127), handed over like one from the host |
 | `rmlink` | the "RM Link" button (Rig Manager network device on / off) |
 | `live` | the "Live" button (Live mode on / off; `dump` writes `live <frames early> mismatches <n> load <x>`) |
+| `inputlevel 0\|1` | the "Kemper Input Level" parameter (`dump` writes `inputlevel <0/1>`) |
+| `savestate <file>`, `loadstate <file>` | write / restore the project state a host keeps; loading also writes `<file>.read` (bytes read of all) |
 | `dspinfo` | open / close the DSP info page (clicks go to it while it is open) |
 | `rigmgr` | open / close the rig manager (clicks, wheel and keys go to it while it is open) |
 | `key up\|down\|esc` | key press (rig manager: previous / next rig, close) |

@@ -71,6 +71,26 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   低 24 dB（÷16），由输入包络控制的交叉淡化在信号变大时从 slot 0 切到 slot 1。`KemperCore` 的 RX 回调必须送
   slot 0 = 采样、slot 1 = 采样 / 16、其余 slot 为 0。所有 slot 送同一个值会让输入级变成随电平变化的扩展器，
   只送 slot 0 会在输入约 −6 dBFS 以上时让主通路静音。
+  2026-12-28 起输入可以比 24 位满幅大（最多 +24 dB）：slot 0 像真 ADC 一样削顶，slot 1 从**没削顶**的采样算（真机那一路还有 24 dB 余量）。
+  24 位以内的输入结果不变（`dsp_bench` 4 个音色 5 s 逐字节相同）。
+- **吉他输入的模拟级（`vst/KernAmp/InputStage.h`，2026-12-28）**：用户拿同一个音色和 Profiler Player 做 A/B，经 USB 录的 DI 在 KernAmp 里要加
+  11–12 dB 才有同样的失真，这是对方听到的唯一差别。以前宿主采样直接当 ADC 数据（宿主满幅 = slot 0 满幅）。实测固件把吉他输入送到 USB / S/PDIF 的 DI
+  时经过一个一阶搁架：低频 −12.04 dB（÷4），高频 −19.9 dB，689 Hz 处 −13.03 dB；MK1（测 S/PDIF）/ MK2 / Stage MK2 / Player 型号值、14.2.1 / 14.2.2、
+  −50 到 −10 dBFS 都一样。推断真机在 ADC 前有模拟高频提升（预加重），固件再压回来（没有看过电路）。所以平直的 DI 直接喂进去，低频少 12 dB、高频少 20 dB，
+  又小又暗。`InputStage` 是它的逆滤波器，三条宿主输入路径都经过它（`GuitarWord`）；Return 不经过：固件那一路是平直的（实测 +6.02 dB）。
+  在插件里做，不在 `KemperCore` 里：`dsp_bench` / `rack_e2e` / `kernamp_render` / C ABI 仍是原始 ADC 电平，旧的基准数据不变。
+  - 验证（`research/di_level_probe`，实录吉他 4 s）：固件自己的 USB reamp 输入（USBAudioMode = 1，X:$3A008 环）和"DI → InputStage → 吉他输入"
+    的主输出相差：init 音色峰值 −40 / −20 / −6 / −1 dBFS 时 −55 / −63 / −63 / −63 dB，Engle Safe Age −51、5150 Heavy −54、6505 #2 −37 dB（−12 dBFS）；
+    同一输入重复两次本身就差 −58 dB。电平偏 1 dB 时是 −19…−32 dB；两路 ADC 一起削顶（−1 dBFS）时 −20 dB。
+    `input_stage_test`（不需要固件，CI 跑）：输入级 + 固件频响 ±0.001 dB 平直、余量、NaN / inf。**没有和真机重新 A/B，没有听感测试**；core1 没有模拟，
+    它到 USB 之间若还有增益这里看不到（反馈的 11–12 dB 和低频的 12.0–12.2 dB 一致）。
+  - **Clean Sens**：真机录出的 DI 随音色的 Clean Sens（1156）1:1 变化，放大器的失真不变；固件的 reamp 通路按当前音色的 Clean Sens 补回来，KernAmp 不补
+    （ENGL Morse Lead 是 −4.7 dB，DI 要另加 4.7 dB，补上后差 −56 dB）。基准是 Clean Sens = 0 dB 时录的 DI。
+  - 主机参数 "Kemper Input Level"（`kInputStage`，默认开，不可自动化），工程状态版本 6；版本 ≤ 5 和无版本的旧工程恢复成关，声音和存的时候一样。
+    开关在 DSP Info 页的 "Guitar input"（Profiler / raw，桌面和手机同一个视图），改动经宿主参数存进工程。
+    验证：用最小 VST3 宿主（`research/vst3_state_probe`，SDK 的 hosting 代码，离线）加载构建出的 `KernAmp.vst3`，init 音色、实录吉他 −20 dBFS 峰值：
+    44100 / 48000 / 47999 Hz（直通 / 重采样 / 线性回退）打开 −26.4 / −26.3 / −26.3 dBFS，关闭 −33.5 / −33.3 / −33.4；版本 5 / 3 / 无版本的状态恢复成关，版本 6 保持原值。
+    App 界面测试命令 `savestate` / `loadstate` / `inputlevel`。真实 DAW 里没有试过。
 - **解释器（`-int` / `jitAfterFrame = -1`）是正确性基准**；JIT 只为速度。JIT 模式下 hook 按基本块触发，
   不是按指令。
 - **单指令 DO 循环体在寄存器里迭代**（2026-11-20，`JitConfig::doLoopBodyInRegisters`，引擎默认关，`KemperCoreConfig::jitLoopBodyInRegs`
