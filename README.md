@@ -1,6 +1,6 @@
 # KernAmp
 
-**Run a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or a standalone app.**
+**Run a Kemper Profiler's own DSP firmware on your computer or Linux phone, as a VST3 plug-in or a standalone app.**
 
 KernAmp emulates the Motorola DSP56720 that does the audio processing inside a Kemper Profiler. It is a 24-bit
 fixed-point chip from the DSP56300 family, and KernAmp emulates it instruction by instruction. On that chip it
@@ -18,6 +18,7 @@ adds the following on top:
 - An engine resync with upstream dsp56300, which fixed the very low and harsh output of earlier builds.
 - An arm64 / macOS port.
 - A full Rack-style front panel built from your own firmware's resources.
+- A standalone app for Linux phones, with a touch layout.
 - Most of the Profiler's MIDI implementation, seamless rig changes, Classic Profiling, multi-instance support
   and resampling.
 
@@ -53,10 +54,16 @@ adds the following on top:
     resampler.
   - Live mode, which cuts the DSP's own latency from 4.4 ms to 2.9 ms.
   - A scalable window.
+- **On a Linux phone (new in 0.2.0, experimental).** A full-screen standalone app for phones that run a regular
+  64-bit ARM Linux. It is not an Android app. See [Linux phones](#linux-phones).
 - **Classic Profiling (experimental).** The firmware's own profiling runs through Send (right output) and Return
   (right input) in PROFILER mode. It has only been tested with simulated amps in a loop, never a real one.
 - **Also experimental:**
-  - A Rig Manager network-device link, off by default. It does not work with the stock Rig Manager desktop app.
+  - A Rig Manager network-device link, off by default. Rig Manager on a tablet connects to it over Wi-Fi: rig list,
+    rig changes and the editor work. The stock desktop app ignores network devices, so it does not work with that.
+  - The rig library in the **Rig Manager** view: folders, favourites, renaming and moving rig files, using only the
+    amp or the cabinet of another rig, and a cabinet from an impulse response (WAV; it can be much louder than the rig's own cabinet, so turn the volume
+    down first).
   - `kernamp_usbip`, a software Profiler USB device over USB/IP. Only enumeration works so far.
 
 ## Status
@@ -76,15 +83,15 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
   records the return, calculates the profile and sends the result to the device. In this mode the Profiler's DSP
   only passes the audio through, so without Rig Manager on the other end it stays silent. KernAmp cannot stand in
   for Rig Manager's part.
-- **CPU:** each instance is a full DSP emulation. On an Apple M4, one instance uses about 15% of a core, which is
-  about 7× real time. The DSP Info page shows the live load.
+- **CPU:** each instance is a full DSP emulation. On an Apple M4, one instance uses about 11% of a core, which is
+  about 9× real time. The DSP Info page shows the live load.
 - **Latency:** the firmware adds 193 samples (4.4 ms) between input and main output, or 2.9 ms in Live mode.
   At 48 kHz the resampler adds about 2.35 ms more. None of this is reported to the host yet.
 - **Platforms:**
   - macOS (universal: arm64 + x86-64): VST3 and standalone app.
   - Windows x64: VST3.
-  - Linux: the engine was first developed there. Current builds and the plug-in have not been tried.
-  - Prebuilt zips for macOS and Windows are on the [Releases](https://github.com/HYP0x08/KernAmp/releases)
+  - Linux arm64, made for phones: standalone app. There is no Linux VST3.
+  - Prebuilt packages for all three are on the [Releases](https://github.com/HYP0x08/KernAmp/releases)
     page. You can also build it yourself (see [Building](#building)).
 
 ## What you need
@@ -108,11 +115,12 @@ with `md5sum -c` (on macOS, compare against `md5 -r`).
 
 ## Getting started
 
-1. Install the plug-in. Either download the zip for your platform from
+1. Install the plug-in or app. Either download the package for your platform from
    [Releases](https://github.com/HYP0x08/KernAmp/releases) and follow the `README.txt` inside, or build it (see
    [Building](#building)). On macOS the build installs `KernAmp.vst3` into `~/Library/Audio/Plug-Ins/VST3/` and
    `KernAmp.app` into `~/Applications/`.
-2. Open KernAmp in your DAW, or start the standalone app. The status line reads *not configured*.
+2. Open KernAmp in your DAW, or start the standalone app. The status line reads *not configured*. (On a phone, the
+   functions named below are under **MENU**.)
 3. Click **Import kaos.bin...** and choose your update file. KernAmp unpacks it next to its configuration file,
    writes the DSP segment files and exports the factory rigs:
    - macOS: `~/Library/Application Support/KernAmp/`
@@ -126,6 +134,30 @@ with `md5sum -c` (on macOS, compare against `md5 -r`).
 
 Your settings and imported data are kept in that configuration folder and shared by all instances. A
 `Zamphenom` configuration from an older build is read when KernAmp has none of its own.
+
+## Linux phones
+
+Since 0.2.0 KernAmp runs on phones with a regular 64-bit ARM Linux, such as Arch Linux ARM. It is a Linux program, not
+an Android app: it does not install on Android.
+
+- **Touch layout.** A large LCD, keys the size of a finger, several fingers at once, a rig list that scrolls by
+  dragging. The rig library's file management and impulse responses are on the desktop only.
+- **Sound.** A class-compliant USB sound card is opened directly through ALSA (64-frame blocks, 8.8 ms from input to
+  output by calculation, 7.3 ms in Live mode, plus the card's converters). Without a card it plays through the phone's
+  own output, without an input.
+- **Audio settings, a speed test and the current delay** are in the app. The speed test plays your own guitar
+  recording through the current rig and tells whether the phone keeps up.
+- **Rig Manager on a tablet** can connect to it over Wi-Fi.
+
+What it needs: Wayland or X11 with OpenGL ES 3, SDL3 (3.2 or newer), PipeWire, ALSA, systemd, glibc 2.38 or newer, and a
+fast core. A Snapdragon 8 Gen 2 has room to spare on its big cores; its small cores are too slow.
+
+**How far it is tested:** on one phone, a Motorola Edge 40 Pro with Arch Linux ARM, playing through its speaker, with
+Rig Manager on a tablet. The sound card path has only run on a virtual card. A real USB sound card with a guitar, MIDI
+pedals and other phones have not been tried. Reports are welcome.
+
+Installing: unpack `KernAmp-<version>-Linux-arm64.tar.gz` and run `./install.sh` (no root needed).
+[`vst/KernAmp/linux/README.md`](vst/KernAmp/linux/README.md) has the details: audio settings, speed test, building.
 
 ## Building
 
@@ -194,6 +226,17 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 [`xwin`](https://github.com/Jake-Shadle/xwin). The toolchain file has the instructions:
 [`vst/cmake/WindowsCrossClangCl.cmake`](vst/cmake/WindowsCrossClangCl.cmake).
 
+**Linux (arm64 app):**
+
+```bash
+cmake -S vst/KernAmp/linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/linux
+cmake --install build/linux --component kernamp --prefix ~/.local
+```
+
+It needs the development files of SDL3, PipeWire, ALSA, libsystemd and OpenGL ES. `vst/dist/linux/package.sh` makes the
+release package.
+
 ### Tests
 
 | test | needs firmware data | what it checks |
@@ -201,6 +244,8 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 | `dsp56kTestRunner` | no | assembler, interpreter, JIT and JIT optimizer against each other |
 | `resampler_test` | no | host sample-rate conversion: pass band, aliasing, block-size independence, latency |
 | `rm_net_test` | no | Rig Manager network protocol, against recorded traffic |
+| `rig_files_test`, `rig_library_test`, `kipr_compose_test` | no | rig files: rename, move, favourites, folders, amp / cabinet from another rig |
+| `ir_convolver_test` | no | the impulse-response cabinet against direct convolution |
 | `rack_e2e` | yes | panel, rig loading, MIDI, STORE / UNDO and rig changes through the real engine |
 | `multi_e2e` | yes | two engines in one process give the same output as each one alone |
 | `profile_e2e` | yes | Classic Profiling through a simulated amp loop |
@@ -213,13 +258,13 @@ build: compare the output against the interpreter (`-int`), and against a real P
 ### Continuous integration and releases
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `master` and on pull
-requests. It builds the macOS universal and the Windows x64 plug-ins and runs the three tests that need no
-firmware: `dsp56kTestRunner` on both JIT backends, `resampler_test` and `rm_net_test`. It then packages one zip
-per platform. Before building, it fails if the generated project files contain any fast-math flag
-([`.github/scripts/check-no-fast-math.sh`](.github/scripts/check-no-fast-math.sh)). When you push a tag `vX.Y.Z`, it also publishes both zips as a GitHub release:
+requests. It builds the macOS universal and Windows x64 plug-ins and the Linux arm64 app, and runs tests that need no
+firmware: `dsp56kTestRunner` on both JIT backends, `resampler_test`, `rm_net_test`, and on Linux also the rig-file and
+impulse-response tests. It then makes one package per platform. Before building, it fails if the generated project files contain any fast-math flag
+([`.github/scripts/check-no-fast-math.sh`](.github/scripts/check-no-fast-math.sh)). When you push a tag `vX.Y.Z`, it also publishes the packages as a GitHub release:
 
 ```bash
-python3 tools/set_version.py 0.2.0   # writes the version into config.h, CMakeLists.txt, the Info.plists and main.rc
+python3 tools/set_version.py 0.2.0   # writes the version into config.h, both CMakeLists.txt, the Info.plists and main.rc
 # commit those files, then:
 git tag v0.2.0
 git push origin master v0.2.0
@@ -277,7 +322,7 @@ performance handling and the host integration.
 |---|---|
 | `core/` | `KemperCore`, the engine wrapper (boot, rig injection, block rendering, JIT scheduling), and a C ABI (`KemperCoreC`) |
 | `engine/dsp56300/` | the modified dsp56300 emulator: `dsp56kEmu`, asmjit, the test runner |
-| `vst/KernAmp/` | the iPlug2 plug-in: `panel/` (front panel, firmware UI data, rig files, performances), `update/` (update-file import), `net/` (Rig Manager link), `usb/` (USB/IP device), `tests/` |
+| `vst/KernAmp/` | the iPlug2 plug-in: `panel/` (front panel, firmware UI data, rig files, performances), `update/` (update-file import), `net/` (Rig Manager link), `linux/` (Linux app), `usb/` (USB/IP device), `tests/` |
 | `vst/bootstrap.sh`, `vst/patches/`, `vst/cmake/` | dependency fetch, iPlug2 patches, Windows cross toolchain |
 | `examples/render.cpp` | `kernamp_render` |
 | `tools/` | Python tools for update files and rigs |

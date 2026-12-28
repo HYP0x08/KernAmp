@@ -12,7 +12,7 @@ Issues and pull requests on GitHub are the place for all of it.
   Profiler OS version you imported, what you did, what you expected and what happened. The text on the DSP Info
   page and the status line helps. For a sound problem, a short clip of KernAmp's output is fine; a clip of the
   real device's output for comparison is even better.
-- **Code.** Fixes, platform work (Linux, native Windows builds) and checks of effect types against the hardware
+- **Code.** Fixes, platform work (other Linux phones, a Linux plug-in, native Windows builds) and checks of effect types against the hardware
   are all useful. For anything large, such as a new subsystem or an engine change, open an issue first so the
   approach can be discussed before you invest the time.
 

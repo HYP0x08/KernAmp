@@ -5,7 +5,7 @@
 #   cmake -S vst/KernAmp/linux -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release
 #   cmake --build <build>
 cmake_minimum_required(VERSION 3.15)
-project(KernAmpLinux VERSION 0.1.1 LANGUAGES C CXX)
+project(KernAmpLinux VERSION 0.2.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)

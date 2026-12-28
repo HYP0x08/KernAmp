@@ -15,9 +15,17 @@ same sources as on macOS / Windows; this folder replaces the parts iPlug2 has no
 | `main.cpp` | command line and main loop |
 | `kernamp-tmpfiles.conf` | optional system rule: write access to the minimum CPU clock (see Audio) |
 
+This is a Linux program, not an Android app.
+
+## Install
+
+Releases have `KernAmp-<version>-Linux-arm64.tar.gz` (since 0.2.0): unpack it and run `./install.sh`. It is built on
+Debian 13 and needs glibc 2.38+, SDL3 3.2+, PipeWire, ALSA, systemd and OpenGL ES 3; the script names what is missing.
+
 ## Build
 
-Needs a C++17 compiler, CMake, Ninja, SDL3 (3.4+), PipeWire, ALSA, libsystemd and GLES headers.
+Needs a C++17 compiler, CMake, Ninja, SDL3 (3.2+), PipeWire, ALSA, libsystemd and GLES headers.
+`vst/dist/linux/package.sh` builds the release package.
 
 ```bash
 ./vst/bootstrap.sh                     # iPlug2 with vst/patches

@@ -314,9 +314,9 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   （`panel/RigLibrary`：位置 = 导入 kaos.bin 导出的 `<fwDir>/Rigs`（"Factory Rigs"）+ 用户用 "Add Folder..." 加的文件夹，存进 config.json 的
   `rigLocations`，用 '|' 连接；右键已加的位置 = 从列表移除，不删磁盘上的任何东西；下面是子文件夹，跳过隐藏、Trash、Snapshots、Performances、Segments），
   点一个文件夹右边就显示它的音色。`RackEngine::SetBrowseFolder` 让"显示哪个文件夹"和"当前音色在哪个文件夹"分开：以前浏览器总是当前音色所在的文件夹，
-  从别处加载一个音色就回不到出厂音色了。验证：`rig_library_test`（不需要固件）；`RigManagerView` 在 Linux 上无法编译（没有 iPlug2），
+  从别处加载一个音色就回不到出厂音色了。验证：`rig_library_test`（不需要固件）；`RigManagerView` 当时在 Linux 上无法编译（没有 iPlug2），
   要在 Mac 上构建并走一遍界面测试（`rigmgr`）。STORE / 快照 / MIDI 程序变更 / Import Folder 的目标文件夹现在是树里选的文件夹（`browseFolder()`），没有单独验证。
-- **库视图里的收藏、文件管理、信息编辑、只换 Amp / 只换箱体**（2026-12-11，所有者要求；后端有测试，`RigManagerView` 的界面部分只在 Linux 上用 iPlug2 头文件做过语法检查，**没有在 Mac 上构建、没走过界面测试**）：
+- **库视图里的收藏、文件管理、信息编辑、只换 Amp / 只换箱体**（2026-12-11，所有者要求；后端有测试，`RigManagerView` 的界面部分只在 Linux 上用 iPlug2 头文件做过语法检查，**没有在 Mac 上构建、没走过界面测试**；2026-12-28 在 Mac 上补了一部分，见本节末尾）：
   - **收藏**：`Patch/Tag/Favourite` **不是开关**，出厂 363 个音色里 176 个存的是机主姓名（固件 Shared.xml 注释："MyRig handling: Patch/Tag/Favourite set to owner name"），以前把任何非空值当收藏是错的。现在文件里只有文字正好是 "1" 才算收藏，原文放在 `RigInfo::owner`；KernAmp 自己的收藏列表存进 `config.json` 的 `favouriteRigs`（'|' 连接的完整路径），`RackEngine::ToggleFavourite / IsFavourite`，列表第一列是星，筛选 Favourites 用它。
   - **文件管理**（`RackEngine`：`RenameRigFile`、`EditRigFileInfo`（名称 / 作者 / 注释，字符串 id 1 / 2 / 4，文件里没有该字符串时拒绝而不新增）、`CopyRigFile`（复制 / 移动 / 同文件夹复制 = 重名自动编号）、`TrashRigFile`、`NewRigFolder`）：改动前的旧文件进 `<文件夹>/Trash`，从不直接删。出厂文件夹（`<fwDir>/Rigs`）里拖出去一律是复制。视图里：右键音色 = 菜单（Use as Amp / Cabinet、Edit Info、Rename、收藏、Duplicate、Copy / Move to Folder、Move to Trash），Cmd / Ctrl 点击加减选，Shift 点击选范围，拖到左侧文件夹 = 移动（Alt = 复制），Delete 键 = 进 Trash，右键文件夹 = New Folder / 从资源库移除（只移出列表，不删文件）。
   - **Amp / 箱体分开**（`Kipr.cpp` 的 `ComposeRig`，`RackEngine::UseRigPart`）：amp 部分 = 字符串 0x10–0x1B、blob 0x10/0x11/0x21、参数 1280 + 17664–17673、func-6 单元 1280；箱体部分 = 字符串 0x20–0x2E、blob 0x20/0x31/0x41、参数 1536 + 17920–17929、func-6 单元 1536（依据 ProfMIDI.xml）。音色里其余部分（Tonestack 1408、输入 1152、效果、名称）不动。组合是按事件键**就地替换**，不改顺序，结果作为不存盘的预览音色加载（`preview:<n>`，换音色无缝），所以只有 Store New Rig；面板上还没存的改动不会带进组合。验证：`kipr_compose_test`（合成音色 + 用 `<音色目录>` 参数跑 363 个出厂音色：363 个"自己换自己"逐字节相同，363 个交叉组合的 amp / 箱体 / 其余各块都对）；`kernamp_render` 渲染：干净音色换成 6505 #2 的 amp 后电平 −20.3 dBFS、质心 1793 → 2374 Hz，只换箱体 −18.4 dBFS / 703 Hz（只是确认声音确实变了，没有和真机 A/B）。`rig_files_test`（不需要固件）测收藏 / 编辑 / 重命名 / 复制移动 / Trash / 新建文件夹。
@@ -325,6 +325,9 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
     - IR 文件夹：左侧树在音色位置下面有 "IMPULSE RESPONSES" 小节（`LibraryNode::ir`，路径为空的一行是标题），"Add IR Folder..." 加文件夹（`config.json` 的 `irLocations`），保留文件夹结构，只列 .wav（`ListIrFiles`）；IR 列表列：名称 / 长度 / 采样率 / 声道（`ReadWavInfo` 只读头）。点击或 ↑↓ 载入，拖到 CABINET 块也行；"Kemper Cabinet" 按钮回到 Kemper 箱体。
     - IR 箱体（`IrConvolver.{h,cpp}`，纯 std）：零延迟分块 FFT 卷积（块 128：第一块直接做，其余块在频域用 overlap-save，半谱），放在主输出、DSP 之后、`AccumulateOutput` 之前（三条路径：44.1 kHz 快速路径、重采样路径、线性回退），PROFILER 模式不处理（右输出是 Send）。IR 载入时重采样到宿主采样率（`Resampler`，去掉群延迟）、截到 1 s（最后 20 ms 余弦淡出）、按白噪声功率增益归一到 1（所以 IR 之间电平大致相当，和 Kemper 箱体之间不对齐）；单声道 IR 两个声道共用，立体声 IR 左 / 右分开。载入时 Kemper 箱体（NRPN 1538）关掉并记下原值，清除时恢复；换音色后（同一 IR）箱体若又开了会再关一次（`EnforceIrCabinet`，只在音色路径变化时）；在库里选"Use as Cabinet"会先清掉 IR。UI 线程建好滤波器经原子指针交给音频线程（`mIrPending` / `mIrRetired`，旧的在 UI 线程释放，音频线程不分配、不释放）；宿主采样率变化时在 `OnIdle` 里重建。工程状态版本 5（参数后面追加 IR 路径；新实例取 `config.json` 的 `irSelected`，工程状态里的覆盖它）。换 IR 的瞬间没有交叉淡化（会有一个小爆音，推测，没听过）。
     - 验证：`ir_convolver_test`（不需要固件）：与直接卷积对比（长度 1…5000 抽头 × 块 1…4096，最大差 < 1e-9）、零延迟（delta IR 恒等、延迟 delta 恰好延迟）、立体声 / 单声道 / Reset / 就地处理、8 种 WAV 格式（8/16/24/32 位整数、32/64 位浮点、扩展头）、IR 载入的电平 / 淡出 / 48 → 44.1 kHz 重采样（delta 落在 100 ms 处 ±1 个样本）、静音 IR 被拒绝；1 s 立体声 IR 占 Linux aarch64 单核约 8 %。`rig_library_test` 加了 IR 文件夹扫描。**没做**：Mac / Windows 构建、界面点击走查（`rigmgr`）、拖放（Finder 拖入的 `OnDrop` 没有坐标，落到当前显示的文件夹）、真实宿主里听 IR、与 Kemper 箱体或真机的 A/B。
+  - **2026-12-28 在 Mac 上第一次点过**（独立 App，合并后的代码）：树里切换文件夹、点一下加载音色、星标写进 `favouriteRigs`、打开 IR 文件夹、加载两个 IR、
+    换另一个 IR、"Kemper Cabinet" 恢复（恢复后电平和原来只差 0.04 dB）。**两个自己生成的 IR 比 Kemper 箱体响 5.8 / 11.5 dB**（不是真实箱体 IR，只说明电平没有对齐）。
+    没点过：右键菜单、拖放、列菜单、改名 / 移动 / 删除（只有 `rig_files_test`）、Windows、真实宿主。
   - **Kemper 箱体 profile 不能从 IR 生成**（blob 0x31 是 profiler 自己的 profile 数据，不是 FIR），所以 IR 是单独的卷积级。
 - Rig Manager（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
@@ -600,7 +603,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - 所有者要求：在装了完整 Linux 的手机（Motorola Edge 40 Pro，SM8550，Arch Linux ARM，Wayland + PipeWire）上跑，以后用 Type-C 扩展接 USB 声卡
   在户外用。做成独立 App：引擎、面板、插件类和 macOS / Windows 是同一份源码，`linux/` 只替换 iPlug2 没有 Linux 版的部分
   （窗口 = SDL3 + GLES3 + NanoVG，竖屏时面板转 90°，多点触控；声音 = ALSA / PipeWire；MIDI = rawmidi）。构建和配置见 `vst/KernAmp/linux/README.md`。
-  iPlug2 的改动在 `vst/patches/iplug2-linux.patch`（只动 `OS_LINUX` 分支）。不在 CI 和发布包里。
+  iPlug2 的改动在 `vst/patches/iplug2-linux.patch`（只动 `OS_LINUX` 分支）。0.2.0 起 CI 出 arm64 安装包（见"打包与发布"）；没有 Linux VST3，也不是安卓应用。
 - **必须 `-fsigned-char`**（整个工程）：ARM Linux 的 `char` 默认无符号，WDL 编译不过；加上后引擎输出仍和 Mac 逐位相同。
 - 位精确：手机（GCC 16，aarch64）和 Mac（clang，arm64）的 `dsp_bench` 输出逐字节相同（14.2.2，6505 #2 / SLO100 Rock / ENGL Morse Lead / BE100 Heavy，各 10 s）；
   `dsp56kTestRunner`、`resampler_test` 在手机上通过；`kaos_probe --import` 的 18 个段文件与 Mac 上的 MD5 相同。
@@ -658,19 +661,27 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   接 `hw:Loopback,1`（44.1 kHz S32_LE 双声道）。默认的 jiffies 时钟太粗，会不停 xrun；hrtimer 下 64 × 4 仍约每 10 s 一次，这是虚拟声卡的抖动
   （同时在同一个核上测的系统唤醒延迟最大 70 µs）。64 × 4 连续跑 6 分钟（音色 1971 Mars Golub Crch，
   循环吉他录音）：开头 20 s 内 2 次 xrun，之后 5 分多钟 0 次；最坏块 47–55%；最热的核约 63 °C，电池 35 °C，没有降频（室内、插着 USB 供电、锁屏）。
+- **合并 PR #3–#5 之后重新验证**（2026-12-28，0.2.0）：4 个音色（6505 #2、SLO100 Rock、ENGL Morse Lead、BE100 Heavy，各 10 s）的 `dsp_bench` 输出，
+  合并前的手机版 = 合并后的手机版 = 合并后的 Mac 版，逐字节相同；发布包用的 GCC 14（Debian）版在手机上也相同（6505 #2、ENGL）。引擎单元测试、`rm_net_test`、
+  `multi_e2e`、音色库和 IR 的测试在两边都通过；`rack_e2e` 仍是 240 通过、同样 3 项失败。手机上从安装包装好后运行正常。
+- **发热**：连续跑多核测试把手机跑到约 95 °C，X3 从约 4 倍实时降到 2.7–3.1 倍，A715 从 2.9 倍降到 1.7 倍；GCC 14 和 GCC 16 的版本在同一个核上一样快。
+  测速度前先让手机凉下来，对比两个版本要在同一个核上交替跑。
 - **没有验证**：真实 USB 声卡、Type-C 主机模式（手机的 USB 口平时是网络设备端，插声卡会断开 USB 上的 SSH）、真实吉他 / MIDI 踏板、手指触控。往返延迟没有实测。
 
 ## 打包与发布
 
-- 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
+- 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**；0.2.0 起再加 **Linux arm64（手机用的独立 App）一个 tar.gz**。
+- **Linux 包**（2026-12-28）：`vst/dist/linux/package.sh`，CI 在 `ubuntu-24.04-arm` 的 `debian:trixie` 容器里跑，本机可以用 colima / docker 跑同一个脚本。选 trixie 是因为
+  SDL3 从它开始才有（3.2），生成的程序在它和更新的系统上能跑（用到的最新 glibc 符号是 2.38）；libstdc++ 静态链接。包里有 `install.sh`（装到 `~/.local`，先查缺哪些库）。
+  SDL 3.2 没有 `SDL_SavePNG`，程序自己的截图在这个版本里存成 BMP 数据。这个 job 还跑 `rig_files_test`、`rig_library_test`、`kipr_compose_test`、`ir_convolver_test`。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
-  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
+  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建各平台，跑不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
   `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
   `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
   `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
-  Release（两个 zip + SHA256SUMS.txt；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
+  Release（两个 zip、一个 tar.gz + SHA256SUMS.txt；发布说明写在 `build.yml` 里，只在建 Release 时用一次，所以推 tag 之前要先改好；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
   构建失败时 `.github/scripts/run-logged.sh` 把错误行写进 error annotation（不登录也能从 check-run API 读到）。
-- **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 的
+- **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 和 `linux/CMakeLists.txt` 的
   `project()`、两个 Info.plist、`main.rc`；`--check [X.Y.Z]` 校验它们一致，CI 第一步用它核对 tag。2026-12-07 之前这几处是
   0.1.0 / 1.0.0 / 0.0.1，现在统一为 0.1.0。
 - **macOS**：Xcode 生成器，`-DCMAKE_OSX_DEPLOYMENT_TARGET=10.15`（`std::filesystem` 要求 10.15；不设时 CMake 取构建机的系统版本，

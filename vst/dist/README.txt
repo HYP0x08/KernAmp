@@ -1,8 +1,8 @@
 KernAmp @VERSION@
 =================
 
-KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in (and, on macOS, also
-as a standalone app). It emulates the Profiler's DSP56720 chip instruction by instruction, so the sound comes
+KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in (macOS, Windows) and as a
+standalone app (macOS, 64-bit ARM Linux phones). It emulates the Profiler's DSP56720 chip instruction by instruction, so the sound comes
 from the firmware's own code, not from a model.
 
 Source code, documentation and issues: https://github.com/HYP0x08/KernAmp
@@ -18,13 +18,14 @@ This package contains no Kemper firmware, DSP program, rigs or audio, and KernAm
 update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package. Other OS
 versions are not expected to work.
 
-The first time you open KernAmp, click "Import kaos.bin..." and choose that file. KernAmp unpacks it into its
+The first time you open KernAmp, click "Import kaos.bin..." (on a phone: MENU, then the import key) and choose that file. KernAmp unpacks it into its
 settings folder, takes the DSP program and the panel resources from it and exports the factory rigs. After a
 few seconds the status line reads "ready". You can also load your own .kipr / .krig rigs.
 
 Settings and imported data are kept here, and every instance shares them:
   macOS:   ~/Library/Application Support/KernAmp/
   Windows: %APPDATA%\KernAmp\
+  Linux:   ~/.config/kernamp/
 
 
 Installing on macOS (macOS 10.15 or newer; Apple silicon and Intel)
@@ -53,15 +54,38 @@ Installing on Windows (64-bit)
 The DLL is not code-signed.
 
 
+Installing on a Linux phone (64-bit ARM) -- experimental
+--------------------------------------------------------
+
+This is a program for phones that run a regular Linux (for example Arch Linux ARM). It is not an Android app and does
+not install on Android. It needs SDL3 (3.2 or newer), PipeWire, ALSA, systemd, OpenGL ES 3 and glibc 2.38 or newer.
+
+1. Unpack the archive and run ./install.sh in it. It installs for your user, without root, into ~/.local, and tells
+   you if a library is missing. ./install.sh --remove takes it away again.
+2. Start KernAmp from the launcher and import your kaos.bin, or run:
+     ~/.local/bin/kernamp --import /path/to/kaos.bin
+3. Optional, as root, for fewer dropouts: let KernAmp keep the processor from clocking down while it plays.
+     cp kernamp-tmpfiles.conf /etc/tmpfiles.d/kernamp.conf
+     systemd-tmpfiles --create kernamp.conf
+   Your user must be in the "audio" group.
+
+Plug in a class-compliant USB sound card and it is used at once: guitar on input 1, output on 1/2. Without a card the
+phone's own output plays and there is no input. MENU > Audio... has the block size and the other settings.
+
+Tested on one phone only (Motorola Edge 40 Pro, Arch Linux ARM), through its speaker. A real USB sound card with a
+guitar and MIDI pedals have not been tried yet.
+
+
 Good to know
 ------------
 
-- Each instance runs a full emulation of the DSP. One instance uses about 15% of one core of an Apple M4. The
+- Each instance runs a full emulation of the DSP. One instance uses about 11% of one core of an Apple M4. The
   DSP Info page shows the live load.
 - The firmware adds 4.4 ms of latency (2.9 ms with Live mode on). At sample rates other than 44.1 kHz the
   resampler adds about 2.3 ms. This latency is not reported to the host.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic
-  Profiling and the Rig Manager link are experimental. Creating profiles with Profiling 2.0 is not supported,
+  Profiling, the Rig Manager link, the rig library with its impulse-response cabinets and the Linux app are
+  experimental. Creating profiles with Profiling 2.0 is not supported,
   but rigs made with it play.
 
 

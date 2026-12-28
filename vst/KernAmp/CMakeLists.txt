@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(KernAmp VERSION 0.1.1)
+project(KernAmp VERSION 0.2.0)
 
 # Honor CMAKE_MSVC_RUNTIME_LIBRARY for OUR targets (kempercore_z) so they match iPlug2's /MT
 # static runtime (iPlug2.cmake sets it). Without CMP0091 NEW the runtime falls back to the
