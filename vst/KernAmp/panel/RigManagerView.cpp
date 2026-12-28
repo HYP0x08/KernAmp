@@ -1,6 +1,7 @@
 // KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "RigManagerView.h"
+#include "ListMarks.h"
 
 #include "IGraphics.h"
 #include "../IrConvolver.h"
@@ -302,7 +303,8 @@ void RigManagerView::Draw(IGraphics& g) {
       if (on) { g.FillRect(kSel, rr); g.FillRect(kAccent, IRECT(rr.L, rr.T, rr.L + 3, rr.B)); }
       const float ind = 12.f + 14.f * (float)nd.depth;
       g.DrawText(IText(nd.location ? 13.f : 12.f, nd.location || on ? kText : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-                 ((nd.location ? "" : "\xE2\x96\xB8 ") + nd.label).c_str(), IRECT(rr.L + ind, rr.T, rr.R - 44, rr.B));
+                 nd.label.c_str(), IRECT(rr.L + ind + (nd.location ? 0.f : 11.f), rr.T, rr.R - 44, rr.B));
+      if (!nd.location) marks::right(g, kDim, rr.L + ind + 3.f, rr.MH(), 3.5f);
       g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Far, EVAlign::Middle), std::to_string(nd.rigs).c_str(),
                  IRECT(rr.L, rr.T, rr.R - 10, rr.B));
     }
@@ -401,11 +403,11 @@ void RigManagerView::Draw(IGraphics& g) {
   for (int ci : vis) {
     const Col& c = kCols[ci];
     const IRECT hr(cx, hy, cx + colsW * c.w / shareSum, lr.T);
-    std::string label = c.label;
-    if (m_engine.RigSort() / 2 == c.key) label += m_engine.RigSort() % 2 ? "  \xE2\x96\xB2" : "  \xE2\x96\xBC";   // up / down triangle
+    const bool sorted = m_engine.RigSort() / 2 == c.key;
+    const IText ht(12.f, sorted ? kAccent : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
     g.PathClipRegion(hr);
-    g.DrawText(IText(12.f, m_engine.RigSort() / 2 == c.key ? kAccent : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-               label.c_str(), hr.GetHPadded(-6.f));
+    g.DrawText(ht, c.label, hr.GetHPadded(-6.f));
+    if (sorted) marks::sortArrow(g, ht, c.label, hr.GetHPadded(-6.f), m_engine.RigSort() % 2 != 0);
     g.PathClipRegion();
     m_hits.push_back({hr, 1, c.key});
     cx = hr.R;
@@ -428,8 +430,7 @@ void RigManagerView::Draw(IGraphics& g) {
     if (isPending || (isCur && m_engine.GetStatus() == RackEngine::kWarming)) name += "   (loading)";
     // star column (click to toggle): bright = favourite, dim = not; the name starts after it
     const bool fav = m_engine.IsFavourite(path);
-    g.DrawText(IText(14.f, fav ? kAccent : IColor(255, 70, 74, 82), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
-               "\xE2\x98\x85", IRECT(rr.L, rr.T, rr.L + kStarW, rr.B));
+    marks::star(g, fav ? kAccent : IColor(255, 70, 74, 82), rr.L + kStarW * 0.5f + 1.f, rr.MH(), 6.f);
     float c0 = lr.L + kStarW;
     for (int ci : vis) {
       const Col& c = kCols[ci];

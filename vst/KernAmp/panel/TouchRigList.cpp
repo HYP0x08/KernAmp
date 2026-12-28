@@ -1,6 +1,7 @@
 // KernAmp -- a real-time DSP56720 emulator for the Kemper Profiler.
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "TouchRigList.h"
+#include "ListMarks.h"
 
 #include "IGraphics.h"
 
@@ -176,10 +177,10 @@ void TouchRigList::Draw(IGraphics& g) {
   float cx = lr.L;
   for (const auto& c : kCols) {
     const IRECT hr(cx, hy, cx + lr.W() * c.w, lr.T);
-    std::string label = c.label;
-    if (m_engine.RigSort() / 2 == c.key) label += m_engine.RigSort() % 2 ? "  \xE2\x96\xB2" : "  \xE2\x96\xBC";   // up / down triangle
-    g.DrawText(IText(12.f * k, m_engine.RigSort() / 2 == c.key ? kAccent : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-               label.c_str(), hr.GetHPadded(-6.f));
+    const bool sorted = m_engine.RigSort() / 2 == c.key;
+    const IText ht(12.f * k, sorted ? kAccent : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
+    g.DrawText(ht, c.label, hr.GetHPadded(-6.f));
+    if (sorted) marks::sortArrow(g, ht, c.label, hr.GetHPadded(-6.f), m_engine.RigSort() % 2 != 0);
     m_hits.push_back({hr, 1, c.key});
     cx = hr.R;
   }
@@ -198,14 +199,16 @@ void TouchRigList::Draw(IGraphics& g) {
     if (isCur) g.FillRect(kAccent, IRECT(rr.L, rr.T, rr.L + 3, rr.B));
     std::string gain;
     if (r.gain >= 0) gain = fw.formatValue("Stack/Amp/Gain", r.gain);
-    std::string name = (m_engine.IsFavourite(path) ? "\xE2\x98\x85 " : "") + r.name;   // star
+    std::string name = r.name;
+    const bool fav = m_engine.IsFavourite(path);
+    if (fav) marks::star(g, kAccent, rr.L + 16.f, rr.MH(), 9.f);
     if (isPending || (isCur && m_engine.GetStatus() == RackEngine::kWarming)) name += "   (loading)";
     const std::string cells[] = {name, r.author, r.amp == "/" ? std::string() : r.amp, gain, r.date};
     float c0 = lr.L;
     for (size_t c = 0; c < 5; ++c) {
       const IRECT cell(c0, rr.T, c0 + lr.W() * kCols[c].w, rr.B);
       g.DrawText(c == 0 ? txt : IText(12.f * k, isCur ? kText : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-                 cells[c].c_str(), cell.GetHPadded(-6.f));
+                 cells[c].c_str(), c == 0 && fav ? IRECT(cell.L + 30.f, cell.T, cell.R - 6.f, cell.B) : cell.GetHPadded(-6.f));
       c0 = cell.R;
     }
   }

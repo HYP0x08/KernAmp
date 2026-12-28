@@ -325,9 +325,10 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
     - IR 文件夹：左侧树在音色位置下面有 "IMPULSE RESPONSES" 小节（`LibraryNode::ir`，路径为空的一行是标题），"Add IR Folder..." 加文件夹（`config.json` 的 `irLocations`），保留文件夹结构，只列 .wav（`ListIrFiles`）；IR 列表列：名称 / 长度 / 采样率 / 声道（`ReadWavInfo` 只读头）。点击或 ↑↓ 载入，拖到 CABINET 块也行；"Kemper Cabinet" 按钮回到 Kemper 箱体。
     - IR 箱体（`IrConvolver.{h,cpp}`，纯 std）：零延迟分块 FFT 卷积（块 128：第一块直接做，其余块在频域用 overlap-save，半谱），放在主输出、DSP 之后、`AccumulateOutput` 之前（三条路径：44.1 kHz 快速路径、重采样路径、线性回退），PROFILER 模式不处理（右输出是 Send）。IR 载入时重采样到宿主采样率（`Resampler`，去掉群延迟）、截到 1 s（最后 20 ms 余弦淡出）、按白噪声功率增益归一到 1（所以 IR 之间电平大致相当，和 Kemper 箱体之间不对齐）；单声道 IR 两个声道共用，立体声 IR 左 / 右分开。载入时 Kemper 箱体（NRPN 1538）关掉并记下原值，清除时恢复；换音色后（同一 IR）箱体若又开了会再关一次（`EnforceIrCabinet`，只在音色路径变化时）；在库里选"Use as Cabinet"会先清掉 IR。UI 线程建好滤波器经原子指针交给音频线程（`mIrPending` / `mIrRetired`，旧的在 UI 线程释放，音频线程不分配、不释放）；宿主采样率变化时在 `OnIdle` 里重建。工程状态版本 5（参数后面追加 IR 路径；新实例取 `config.json` 的 `irSelected`，工程状态里的覆盖它）。换 IR 的瞬间没有交叉淡化（会有一个小爆音，推测，没听过）。
     - 验证：`ir_convolver_test`（不需要固件）：与直接卷积对比（长度 1…5000 抽头 × 块 1…4096，最大差 < 1e-9）、零延迟（delta IR 恒等、延迟 delta 恰好延迟）、立体声 / 单声道 / Reset / 就地处理、8 种 WAV 格式（8/16/24/32 位整数、32/64 位浮点、扩展头）、IR 载入的电平 / 淡出 / 48 → 44.1 kHz 重采样（delta 落在 100 ms 处 ±1 个样本）、静音 IR 被拒绝；1 s 立体声 IR 占 Linux aarch64 单核约 8 %。`rig_library_test` 加了 IR 文件夹扫描。**没做**：Mac / Windows 构建、界面点击走查（`rigmgr`）、拖放（Finder 拖入的 `OnDrop` 没有坐标，落到当前显示的文件夹）、真实宿主里听 IR、与 Kemper 箱体或真机的 A/B。
-  - **2026-12-28 在 Mac 上第一次点过**（独立 App，合并后的代码）：树里切换文件夹、点一下加载音色、星标写进 `favouriteRigs`、打开 IR 文件夹、加载两个 IR、
+  - **2026-12-28 在 Mac 上第一次点过**（独立 App，合并后的代码）：树里切换文件夹、点一下加载音色、星标写进 `favouriteRigs`、排序、打开 IR 文件夹、加载两个 IR、
     换另一个 IR、"Kemper Cabinet" 恢复（恢复后电平和原来只差 0.04 dB）。**两个自己生成的 IR 比 Kemper 箱体响 5.8 / 11.5 dB**（不是真实箱体 IR，只说明电平没有对齐）。
-    没点过：右键菜单、拖放、列菜单、改名 / 移动 / 删除（只有 `rig_files_test`）、Windows、真实宿主。
+    **星标、排序箭头、子文件夹箭头以前在所有平台上都看不见**：代码画的是 ★ ▲ ▼ ▸ 字符，而界面字体 Roboto 没有它们；现在是图形（`panel/ListMarks.h`）。
+    界面文字里用 Roboto 之外的符号之前，先查字体里有没有。没点过：右键菜单、拖放、列菜单、改名 / 移动 / 删除（只有 `rig_files_test`）、Windows、真实宿主。
   - **Kemper 箱体 profile 不能从 IR 生成**（blob 0x31 是 profiler 自己的 profile 数据，不是 FIR），所以 IR 是单独的卷积级。
 - Rig Manager（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
@@ -662,8 +663,8 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   （同时在同一个核上测的系统唤醒延迟最大 70 µs）。64 × 4 连续跑 6 分钟（音色 1971 Mars Golub Crch，
   循环吉他录音）：开头 20 s 内 2 次 xrun，之后 5 分多钟 0 次；最坏块 47–55%；最热的核约 63 °C，电池 35 °C，没有降频（室内、插着 USB 供电、锁屏）。
 - **合并 PR #3–#5 之后重新验证**（2026-12-28，0.2.0）：4 个音色（6505 #2、SLO100 Rock、ENGL Morse Lead、BE100 Heavy，各 10 s）的 `dsp_bench` 输出，
-  合并前的手机版 = 合并后的手机版 = 合并后的 Mac 版，逐字节相同；发布包用的 GCC 14（Debian）版在手机上也相同（6505 #2、ENGL）。引擎单元测试、`rm_net_test`、
-  `multi_e2e`、音色库和 IR 的测试在两边都通过；`rack_e2e` 仍是 240 通过、同样 3 项失败。手机上从安装包装好后运行正常。
+  合并前的手机版 = 合并后的手机版 = 合并后的 Mac 版，逐字节相同；发布包用的 GCC 14（Debian）版在手机上（6505 #2、ENGL）、x86-64 的 JIT 在 Rosetta 下（4 个音色）也相同。引擎单元测试、`rm_net_test`、
+  `multi_e2e`、音色库和 IR 的测试在两边都通过；`rack_e2e` 仍是 240 通过、同样 3 项失败。手机上从安装包装好后，全屏界面和 `--speed-test` 正常。
 - **发热**：连续跑多核测试把手机跑到约 95 °C，X3 从约 4 倍实时降到 2.7–3.1 倍，A715 从 2.9 倍降到 1.7 倍；GCC 14 和 GCC 16 的版本在同一个核上一样快。
   测速度前先让手机凉下来，对比两个版本要在同一个核上交替跑。
 - **没有验证**：真实 USB 声卡、Type-C 主机模式（手机的 USB 口平时是网络设备端，插声卡会断开 USB 上的 SSH）、真实吉他 / MIDI 踏板、手指触控。往返延迟没有实测。
