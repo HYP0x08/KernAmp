@@ -25,6 +25,7 @@
 #include "net/RmServer.h"
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,7 +40,9 @@ class RmLink {
   explicit RmLink(const void* owner) : m_owner(owner) {}
   ~RmLink();
   // UI thread. True if it changed the panel model (the caller flushes the writes and redraws).
-  bool Idle(RackEngine& rack);
+  // `midiCc`: a controller number below 128 (see kFirstParam in RmLink.cpp) -- a MIDI Control Change, for the plug-in's
+  // own handler (KernAmp::HandleMidiCC), which does the ones RackEngine cannot (tuner, GAIN).
+  bool Idle(RackEngine& rack, const std::function<void(int cc, int value)>& midiCc);
   bool Serving() const { return m_server.Running(); }
   bool Connected() const { return m_server.SessionActive(); }
   // UI thread. On: claims the server (taking it from another instance). Off: stops it, forgets the session.

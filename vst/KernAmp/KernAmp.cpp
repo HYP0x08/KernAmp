@@ -1129,7 +1129,7 @@ void KernAmp::OnIdle()
 #ifdef KERNAMP_RIGMANAGER_NET
   // Rig Manager: its parameter writes go into the model (flushed here), its rig loads are applied by
   // mRack.Idle() below; the plugin's own changes are reported back (net/RmLink.h)
-  if (mRmLink && mRmLink->Idle(mRack)) FlushPanelWrites();
+  if (mRmLink && mRmLink->Idle(mRack, [this](int cc, int value) { HandleMidiCC(cc, value); })) FlushPanelWrites();
   UpdateRmLinkButton();   // turned on in another instance: this one went off
 #endif
   UpdateLiveButton();     // the host may have restored the parameter

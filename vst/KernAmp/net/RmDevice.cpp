@@ -14,6 +14,7 @@ bool MakeIdentity(const std::string& model, const std::map<std::string, std::str
   auto get = [&](const char* k) { auto it = versions.find(k); return it == versions.end() ? std::string() : it->second; };
   id.mgrGuid = get("Rig Manager GUID");
   id.defGuid = get("Definition GUID");
+  id.mobileGuid = get("iOS Compatibility GUID");
   const std::string ver = get("Version.Number");
   if (id.mgrGuid.empty() || id.defGuid.empty() || ver.empty()) {
     err = "the unpacked update has no X/Versions.xml GUIDs / version";
@@ -24,9 +25,8 @@ bool MakeIdentity(const std::string& model, const std::map<std::string, std::str
   std::string build;
   if (ver == "14.2.1") build = "67566";
   else if (ver == "14.2.2") build = "68644";
-  id.swvr = ver;
-  id.swvs = build.empty() ? ver : ver + "." + build;
-  id.vstr = "Release: " + id.swvs;
+  id.swvs = build.empty() ? ver : build;
+  id.vstr = "Release: " + (build.empty() ? ver : ver + "." + build);
   // Serials and TYPE chosen 2026-11-19: MK1 = Profiler Rack ("KR",
   // TYPE 1), MK2 = Profiler Rack MK2 ("RP", TYPE 6).
   if (model == "MK1") { id.serial = "KRDiUWFA8jz"; id.type = "1"; id.name = "KernAmp MK1"; }
@@ -44,16 +44,23 @@ std::vector<uint8_t> BuildDiscoveryReply(const RmIdentity& id) {
     b.insert(b.end(), t, t + 4);
     b.insert(b.end(), v.begin(), v.end());
   };
+  // The tags, their values and their order are those of the device's own announcement (14.2.2 ARM program,
+  // broadcastAnnounce, 0xA077F6C8). Until 2026-12-28 this was only what the desktop Rig Manager needs; the one for
+  // tablets listed us with a greyed-out Connect button and never opened a TCP connection. Differences then: no MGR2,
+  // APPR and SYNL, SWVS held the whole version (the device: only the build number), plus a SWVR the device does not
+  // send. Not sent: FSET / LICN, which a device sends only when it has them.
   tag("NAME", id.name);
-  tag("OWNR", id.owner);
-  tag("SER#", id.serial);
-  tag("TYPE", id.type);
   tag("SWVS", id.swvs);
-  tag("SWVR", id.swvr);
   tag("VSTR", id.vstr);
+  tag("MAC#", id.mac);
+  tag("OWNR", id.owner);
+  tag("APPR", "PROFILINGAMP");   // what kind of program this is; a constant in the firmware
+  tag("TYPE", id.type);
+  tag("SER#", id.serial);
   tag("MGR#", id.mgrGuid);
   tag("DEF#", id.defGuid);
-  tag("MAC#", id.mac);
+  if (!id.mobileGuid.empty()) tag("MGR2", id.mobileGuid);
+  tag("SYNL", "1");
   b.push_back(0);
   return b;
 }

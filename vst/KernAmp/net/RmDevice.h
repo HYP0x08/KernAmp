@@ -35,11 +35,11 @@ struct RmIdentity {
   std::string owner = "KernAmp";
   std::string serial;      // SER#
   std::string type;        // TYPE, decimal text
-  std::string swvs;        // SWVS, e.g. "14.2.1.67566"
-  std::string swvr;        // SWVR, e.g. "14.2.1"
+  std::string swvs;        // SWVS, the build number alone, e.g. "67566"
   std::string vstr;        // VSTR, e.g. "Release: 14.2.1.67566"
   std::string mgrGuid;     // MGR#  (X/Versions.xml "Rig Manager GUID")
   std::string defGuid;     // DEF#  (X/Versions.xml "Definition GUID")
+  std::string mobileGuid;  // MGR2  (X/Versions.xml "iOS Compatibility GUID"); may be empty
   std::string mac = "02:5A:4D:00:00:01";   // MAC#: locally administered, not a real NIC
 };
 

@@ -208,10 +208,10 @@ static void testDiscovery() {
   CHECK(IsDiscoveryPoll(poll.data(), poll.size()));
   RmIdentity id;
   std::map<std::string, std::string> ver = {{"Rig Manager GUID", "{MGR}"}, {"Definition GUID", "{DEF}"},
-                                            {"Version.Number", "14.2.1"}};
+                                            {"iOS Compatibility GUID", "{MOB}"}, {"Version.Number", "14.2.1"}};
   std::string err;
   CHECK(MakeIdentity("MK1", ver, id, err));
-  CHECK(id.type == "1" && id.serial == "KRDiUWFA8jz" && id.vstr == "Release: 14.2.1.67566");
+  CHECK(id.type == "1" && id.serial == "KRDiUWFA8jz" && id.vstr == "Release: 14.2.1.67566" && id.swvs == "67566");
   CHECK(MakeIdentity("MK2", ver, id, err) && id.type == "6" && id.serial == "RPDiUWFA8jz");
   CHECK(!MakeIdentity("MK2", {}, id, err));
   const std::vector<uint8_t> r = BuildDiscoveryReply(id);
@@ -225,6 +225,8 @@ static void testDiscovery() {
   CHECK(i == r.size() - 1);
   CHECK(tags["TYPE"] == "6" && tags["SER#"] == "RPDiUWFA8jz" && tags["MGR#"] == "{MGR}" && tags["DEF#"] == "{DEF}");
   CHECK(tags.count("NAME") && tags.count("VSTR") && tags.count("MAC#"));
+  CHECK(tags["MGR2"] == "{MOB}" && tags["APPR"] == "PROFILINGAMP" && tags["SYNL"] == "1");   // for the tablet Rig Manager
+  CHECK(r.size() <= 512);   // the device's own packet buffer
 }
 
 static void testSession() {
@@ -261,6 +263,17 @@ static void testSession() {
     CHECK(p1 == std::string("\x00\x20\x33\x00\x00\x01\x00\x7f\x7d\x00\x02", 11));
     CHECK(rep[3].i == 3 && rep[3].a[0].a.size() == 3 && rep[3].a[0].a[0].i == 0x41 && rep[3].a[0].a[1].i == 22);
     CHECK(rep[3].a[0].a[2].a.empty());   // "init": nothing in the test backend
+  }
+  // the tablet's Rig Manager (2026-12-28, captured): a lone c0 every 0.5 s, for minutes, also right before a message;
+  // its next-rig button = controller 48
+  {
+    const std::vector<uint8_t> beat = hex("c0"), next = hex("c1 83 01 18 30 00"), mid = hex("c1 c0 83 01 18 31 00");
+    for (int i = 0; i < 1000; ++i) CHECK(s.OnBytes(beat.data(), 1, out));
+    const size_t w0 = be.writes.size();
+    CHECK(s.OnBytes(next.data(), 1, out) && s.OnBytes(next.data() + 1, next.size() - 1, out));   // as it arrived: in two pieces
+    CHECK(be.writes.size() == w0 + 1 && be.writes.back() == std::make_pair(48, 0));
+    CHECK(s.OnBytes(beat.data(), 1, out) && s.OnBytes(mid.data(), mid.size(), out));
+    CHECK(be.writes.size() == w0 + 2 && be.writes.back() == std::make_pair(49, 0) && s.InProtocol3());
   }
   // sync requests
   out.clear();

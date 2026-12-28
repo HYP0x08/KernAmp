@@ -54,6 +54,13 @@ constexpr int kStoreTargetBank = 100750, kStoreTargetSlot = 100751, kSchedulePro
 // [-1, 1, 102528, 1] right after the device reports the loaded rig, then expects the device to send that rig's
 // parameters -- its editor showed every effect slot "empty" and a generic amp until we did (2026-11-19).
 constexpr int kRigEditorEnable = 0x19080;
+// Below this a MIDI3 controller is no parameter but a MIDI Control Change: ProfMIDI.xml / ProfMIDI2.xml name nothing
+// there, and the tablet's Rig Manager sends its next / previous rig buttons as [1, 48, 0] / [1, 49, 0], the device's
+// CC 48 / 49 (2026-12-28, captured; until then dropped as an unknown parameter, and the buttons did nothing). The
+// desktop Rig Manager was never seen sending one.
+constexpr int kFirstParam = 128;
+// wah, pitch, volume and morph pedal, panorama, the delay / reverb knobs, gain, monitor volume (RackEngine::HandleMidiCC)
+bool ccIsPosition(int cc) { return cc == 1 || cc == 4 || cc == 7 || cc == 10 || cc == 11 || (cc >= 68 && cc <= 73); }
 // Performance mode and connectivity's edit cache (profiler::cache::Cache, RM 4.3.13; 2026-11-19): the cache sees
 // MIDI3 controllers only (not SysEx) -- 16381 (0 Browse / 1 Perform) switches it, 100702 tells it the slot, and
 // a rig is stored into that slot's track only between 16000 = 1 / 2 and 16000 = 0 ("Patch Transmission Frame").
@@ -230,7 +237,7 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
       (perf ? ", performance " + std::to_string(bankId) + " slot " + std::to_string(si + 1) : std::string()) + ")");
 }
 
-bool RmLink::Idle(RackEngine& rack) {
+bool RmLink::Idle(RackEngine& rack, const std::function<void(int cc, int value)>& midiCc) {
   if (kDisabled || !m_enabled) return false;
   if (rmnet::RmServer::ClaimOwner() != m_owner) {   // turned on in another instance: that one serves now
     log("rig manager: taken over by another instance");
@@ -296,6 +303,24 @@ bool RmLink::Idle(RackEngine& rack) {
         }
         break;
       case K::Param: {
+        if (r.id >= 0 && r.id < kFirstParam) {
+          // A position comes with 14 bits (the tablet's morph slider, [1, 11, 0..16383], captured 2026-12-28; for the
+          // other pedals and knobs inferred), a switch as the plain CC value.
+          const int raw = std::max(0, std::min(r.value, 16383));
+          const int v = ccIsPosition(r.id) ? raw >> 7 : std::min(raw, 127);
+          log("rig manager: CC " + std::to_string(r.id) + " = " + std::to_string(r.value));
+          if (midiCc) midiCc(r.id, v);
+          // It may have picked another rig: what follows waits for that one, as after a LoadRig. The next press too,
+          // so that two quick presses go two rigs on (HandleMidiCC steps from the loaded rig).
+          const std::string next = rmnet::BackendPath(rack.PendingRig());
+          if (!next.empty() && next != rigPathB) {
+            m_waitRig = next;
+            m_waitUntil = now + std::chrono::seconds(5);
+            m_held.assign(std::make_move_iterator(batch.begin() + (long)k + 1), std::make_move_iterator(batch.end()));
+            k = batch.size();
+          }
+          break;
+        }
         if (handlePerfCommand(rack, r.id, r.value)) { changed = true; break; }
         {   // RM's Profiling Assistant: through the plug-in's profiling steps, not straight to the DSP
           bool refused = false;

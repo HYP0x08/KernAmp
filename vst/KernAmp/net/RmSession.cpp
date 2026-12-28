@@ -44,6 +44,7 @@ enum : int { kM3Param = 1, kM3Dump = 2, kM3DumpAB = 3, kM3String = 4, kM3Blob = 
 //   [1, text, bytes(, text)]  loadPatch of up to 8 KB: no callback queued -- no answer
 // [0x70, false] to a start or a portion makes RM report -1 (failure) to its progress callback (NextCall
 // 0x8810); to the end message: -1, [0x70, true]: 100 (CompletionCall 0x892c); after a cancel: -2.
+constexpr uint8_t kHeartbeat = 0xc0;   // between messages, from the tablet's Rig Manager (RmSession::OnBytes)
 constexpr int kDmAnswer = 0x70, kDmUpload = 2, kDmPatch = 1;   // loadPatch: type 1 (a "rig" is played, 2026-11-20)
 constexpr size_t kMaxRestoreBytes = (size_t)256 << 20;   // a backup is a few MB (factory.db: 3.3 MB)
 constexpr size_t kMaxPatchBytes = (size_t)4 << 20;       // a rig is a few KB (Profiling 2.0 rigs: ~15 KB)
@@ -139,6 +140,11 @@ bool RmSession::OnBytes(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
   if (m_state != State::Protocol3) return m_state != State::Closed;
   size_t pos = 0;
   while (pos < m_buf.size()) {
+    // The tablet's Rig Manager sends a lone 0xc0 every 0.5 s for as long as it is connected: a sign of life, nothing
+    // answers it. Read as CBOR it is the head of a tag 0 around whatever comes next, which hid that message ("unknown
+    // channel"), and with nothing coming the heads nested until the decoder's depth limit: we closed the connection after
+    // 16 s without a message (2026-12-28, captured). The desktop Rig Manager does not send it.
+    if (m_buf[pos] == kHeartbeat) { ++pos; continue; }
     CborValue v;
     const long r = CborDecode(m_buf.data() + pos, m_buf.size() - pos, v);
     if (r == 0) break;
@@ -159,7 +165,9 @@ bool RmSession::OnBytes(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
 
 void RmSession::handleItem(const CborValue& v, std::vector<uint8_t>& out) {
   if (!v.isTag() || v.a.empty()) { log("rx (untagged) " + v.Dump()); return; }
-  const CborValue& msg = v.a[0];
+  const CborValue* inner = &v.a[0];
+  while (inner->isTag() && inner->i == 0 && !inner->a.empty()) inner = &inner->a[0];   // a heartbeat between tag and message
+  const CborValue& msg = *inner;
   switch (v.i) {
     case kTagMidi3: handleMidi3(msg, out); break;
     case kTagPreset: handlePreset(msg, out); break;
