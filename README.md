@@ -269,13 +269,13 @@ impulse-response tests. It then makes one package per platform. Before building,
 ([`.github/scripts/check-no-fast-math.sh`](.github/scripts/check-no-fast-math.sh)). When you push a tag `vX.Y.Z`, it also publishes the packages as a GitHub release:
 
 ```bash
-python3 tools/set_version.py 0.2.0   # writes the version into config.h, both CMakeLists.txt, the Info.plists and main.rc
+python3 tools/set_version.py 0.2.1   # writes the version into config.h, both CMakeLists.txt, the Info.plists and main.rc
 # commit those files, then:
-git tag v0.2.0
-git push origin master v0.2.0
+git tag v0.2.1
+git push origin master v0.2.1
 ```
 
-A tag with a suffix, such as `v0.2.0-beta.1`, is published as a pre-release. If the tag does not match the
+A tag with a suffix, such as `v0.2.1-beta.1`, is published as a pre-release. If the tag does not match the
 version in the files, the build stops.
 
 ## Command-line tools
