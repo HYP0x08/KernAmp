@@ -280,7 +280,11 @@ bool IGraphicsLinux::SaveScreenshot(const char* path)
     std::copy(row.begin(), row.end(), b);
   }
   SDL_Surface* s = SDL_CreateSurfaceFrom(mWinW, mWinH, SDL_PIXELFORMAT_RGBA32, px.data(), mWinW * 4);
+#if SDL_VERSION_ATLEAST(3, 4, 0)
   const bool ok = s && SDL_SavePNG(s, path);
+#else   // Debian 13's SDL 3.2, which the release is built with: BMP data under the same name
+  const bool ok = s && SDL_SaveBMP(s, path);
+#endif
   SDL_DestroySurface(s);
   mPresentNeeded = true;
   return ok;

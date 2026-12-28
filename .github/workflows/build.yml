@@ -1,6 +1,6 @@
-# Build KernAmp for macOS (universal VST3 + app) and Windows x64 (VST3), run the tests that need no firmware,
-# and package one zip per platform. Pushing a tag vX.Y.Z (or vX.Y.Z-something, a pre-release) also publishes
-# both zips as a GitHub release; the tag must match tools/set_version.py --check.
+# Build KernAmp for macOS (universal VST3 + app), Windows x64 (VST3) and Linux arm64 (app, for phones), run the
+# tests that need no firmware, and make one package per platform. Pushing a tag vX.Y.Z (or vX.Y.Z-something, a
+# pre-release) also publishes them as a GitHub release; the tag must match tools/set_version.py --check.
 #
 # No firmware, segment files or rigs are used or produced here: the end-to-end tests that need them
 # (rack_e2e, kernamp_render, ...) stay local (AGENTS.md "测试 / 验证").
@@ -234,12 +234,46 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # On a ci/** branch this job runs as a dry run: it collects the zips and writes the notes, but publishes
+  # The app for Linux phones (2026-12-28). Debian 13: see vst/dist/linux/package.sh, which does the work.
+  linux:
+    name: Linux arm64
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE: KernAmp-${{ needs.version.outputs.package }}-Linux-arm64
+    steps:
+      - name: Install the build tools and libraries
+        run: |
+          apt-get update -q
+          apt-get install -q -y --no-install-recommends git ca-certificates python3 g++ cmake ninja-build pkg-config \
+            libsdl3-dev libpipewire-0.3-dev libasound2-dev libsystemd-dev libgles-dev
+
+      - uses: actions/checkout@v7
+
+      - name: Fetch iPlug2 (and the VST3 SDK)
+        run: bash vst/bootstrap.sh
+
+      - name: Build, test and package
+        run: bash vst/dist/linux/package.sh "$PACKAGE" "${{ needs.version.outputs.package }}" "$GITHUB_SHA"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.PACKAGE }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  # On a ci/** branch this job runs as a dry run: it collects the packages and writes the notes, but publishes
   # nothing. Only a tag vX.Y.Z publishes.
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/ci/')
-    needs: [version, macos, windows]
+    needs: [version, macos, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -258,40 +292,57 @@ jobs:
           skip-decompress: true
           path: dist
 
-      - name: Collect the zips and write the notes
+      - name: Collect the packages and write the notes
         run: |
           set -euo pipefail
           ls -la dist
-          for f in dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip; do
+          for f in dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip dist/KernAmp-"$PACKAGE"-Linux-arm64.tar.gz; do
             if [ ! -f "$f" ]; then
               echo "::error title=Missing package::$f not found. dist/ holds:%0A$(find dist -maxdepth 3 | head -n 40 | sed 's/$/%0A/' | tr -d '\n')"
               exit 1
             fi
-            unzip -tq "$f"
+            case "$f" in *.zip) unzip -tq "$f" ;; *) tar tzf "$f" ;; esac
           done
-          (cd dist && sha256sum KernAmp-*.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum KernAmp-*.zip KernAmp-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
           cat > notes.md <<EOF
+          ## KernAmp now runs on Linux phones
+
+          This release adds a standalone app for phones that run a regular 64-bit ARM Linux, with a layout made for fingers: a large LCD, big keys, several fingers at once, a rig list you drag. A class-compliant USB sound card is opened directly, for a calculated 8.8 ms from input to output (7.3 ms in Live mode) plus the card's converters; without one KernAmp plays through the phone's own output. Audio settings, a speed test with your own guitar recording and the current delay are built in.
+
+          It is a Linux program, **not an Android app**, and it is experimental: it has been tested on one phone (Motorola Edge 40 Pro with Arch Linux ARM), through its speaker. A real USB sound card with a guitar, MIDI pedals and other phones have not been tried. If you try one, please [tell us how it went](https://github.com/$GH_REPO/issues). [How to install it](https://github.com/$GH_REPO/blob/$TAG/README.md#linux-phones)
+
+          ## Also new
+
+          - **Rig Manager on a tablet connects** to KernAmp over Wi-Fi (RM Link): its Connect button was grey before, next / previous rig did nothing and the connection dropped after some seconds. Used with a real tablet on the Linux app; macOS and Windows share the code. The stock desktop Rig Manager still ignores network devices.
+          - **Less CPU:** faster cabinet filter, idle skipping and resampler, with bit-identical DSP output. One instance now takes about 11% of an Apple M4 core instead of 15%.
+          - **Rig library** in the Rig Manager view (macOS, Windows; experimental): folders, favourites, columns, renaming, copying and moving rig files, using only the amp or the cabinet of another rig, and cabinets from impulse responses (WAV). An impulse response can be much louder than the rig's own cabinet: turn the volume down before you load one.
+
+          The last two are contributions by [PVonBan](https://github.com/PVonBan). Thank you!
+
+          ## Downloads
+
           **Bring your own firmware.** These builds contain no Kemper firmware, DSP program, rigs or audio. You need the \`kaos.bin\` update file of Profiler OS 14.2.1 or 14.2.2; on first start, click **Import kaos.bin...**. KernAmp is not affiliated with or endorsed by Kemper.
 
           | Download | Contents |
           |---|---|
           | \`KernAmp-$PACKAGE-macOS-universal.zip\` | VST3 + standalone app, Apple silicon and Intel, macOS 10.15 or newer |
           | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3, 64-bit Windows |
+          | \`KernAmp-$PACKAGE-Linux-arm64.tar.gz\` | standalone app for 64-bit ARM Linux phones; needs SDL3 3.2+, PipeWire, systemd, OpenGL ES 3, glibc 2.38+ |
 
-          The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.app>\`. The README.txt in each zip has the install steps.
+          The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.app>\`. The README.txt in each package has the install steps.
 
           Source code: [\`$TAG\`](https://github.com/$GH_REPO/tree/$TAG) (GPLv3).
           EOF
           cat notes.md
 
-      - name: Create the release and upload the zips
+      - name: Create the release and upload the packages
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          files=(dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip dist/SHA256SUMS.txt)
+          files=(dist/KernAmp-"$PACKAGE"-macOS-universal.zip dist/KernAmp-"$PACKAGE"-Windows-x64.zip dist/KernAmp-"$PACKAGE"-Linux-arm64.tar.gz dist/SHA256SUMS.txt)
           if gh release view "$TAG" > /dev/null 2>&1; then
             # a re-run of the same tag: replace the files, keep the text
             gh release upload "$TAG" "${files[@]}" --clobber

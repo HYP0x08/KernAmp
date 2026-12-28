@@ -3,9 +3,9 @@
 # Copyright (C) 2026 KernAmp contributors. GPLv3 or later (see LICENSE).
 """Keep KernAmp's version number the same everywhere it is written down.
 
-The plug-in's version lives in five files: vst/KernAmp/config.h (PLUG_VERSION_STR / PLUG_VERSION_HEX, what
-hosts see), the project() line of vst/KernAmp/CMakeLists.txt, the two Info.plist files of the macOS bundles and
-the Windows version resource (main.rc). Before 2026-12-07 they disagreed (0.1.0, 1.0.0 and 0.0.1).
+The plug-in's version lives in six files: vst/KernAmp/config.h (PLUG_VERSION_STR / PLUG_VERSION_HEX, what
+hosts see), the project() lines of vst/KernAmp/CMakeLists.txt and vst/KernAmp/linux/CMakeLists.txt, the two
+Info.plist files of the macOS bundles and the Windows version resource (main.rc). Before 2026-12-07 they disagreed (0.1.0, 1.0.0 and 0.0.1).
 
     tools/set_version.py 0.2.0           write 0.2.0 into all of them
     tools/set_version.py --check         all files agree? prints the version, exit 1 if not
@@ -22,6 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VST = os.path.join(ROOT, "vst", "KernAmp")
 CONFIG_H = os.path.join(VST, "config.h")
 CMAKE = os.path.join(VST, "CMakeLists.txt")
+CMAKE_LINUX = os.path.join(VST, "linux", "CMakeLists.txt")
 PLISTS = [os.path.join(VST, "resources", n) for n in ("KernAmp-VST3-Info.plist", "KernAmp-macOS-Info.plist")]
 RC = os.path.join(VST, "resources", "main.rc")
 
@@ -50,6 +51,7 @@ def rules(v=None):
         (CONFIG_H, re.compile(r'(#define PLUG_VERSION_STR ")([^"]*)(")'), lambda: v),
         (CONFIG_H, re.compile(r"(#define PLUG_VERSION_HEX )(0x[0-9A-Fa-f]+)()"), lambda: hexof(v)),
         (CMAKE, re.compile(r"(project\(KernAmp VERSION )([0-9.]+)(\))"), lambda: v),
+        (CMAKE_LINUX, re.compile(r"(project\(KernAmpLinux VERSION )([0-9.]+)( )"), lambda: v),
     ] + [
         (p, re.compile(r"(<key>%s</key>\s*<string>)([^<]*)(</string>)" % key), lambda: v)
         for p in PLISTS for key in ("CFBundleShortVersionString", "CFBundleVersion")
