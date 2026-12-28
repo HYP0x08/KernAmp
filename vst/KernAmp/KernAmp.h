@@ -30,6 +30,7 @@
 #include "panel/TouchRigList.h"
 #include "AudioSettingsView.h"   // linux/
 #include "SpeedTestView.h"
+#include "SystemStatusView.h"
 #endif
 #include "panel/RigManagerView.h"
 #include "IrConvolver.h"

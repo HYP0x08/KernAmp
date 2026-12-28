@@ -11,6 +11,7 @@ same sources as on macOS / Windows; this folder replaces the parts iPlug2 has no
 | `AudioIo.*` | USB sound card through ALSA (full duplex, hot-plug), else PipeWire playback; real-time scheduling, stay-awake |
 | `AudioSettingsView.*` | MENU > Audio...: device, block size, buffer, sample rate, guitar input |
 | `SpeedTest.*`, `SpeedTestView.*` | MENU > Speed Test: does it run without stuttering here |
+| `SystemStatus.*`, `SystemStatusView.h` | battery and CPU use at the right end of the bottom line |
 | `MidiIn.*` | every raw MIDI port, hot-plug (no ALSA sequencer needed) |
 | `main.cpp` | command line and main loop |
 | `kernamp-tmpfiles.conf` | optional system rule: write access to the minimum CPU clock (see Audio) |
@@ -45,6 +46,10 @@ cmake --install build/linux --component kernamp --prefix ~/.local     # app, lau
 - `MENU` shows input / output / system pages, section bypass, copy / paste / lock, the modes, Live mode, the kaos.bin
   import and the other setup functions in place of the knobs. `I-IIII ASSIGN` opens the assignment page of effect button
   I (Browser mode only); tap II, III or IIII for theirs, a module key to assign that module, `EXIT` to close.
+- Bottom right: CPU use and battery, as the app covers the system's status bar. One bar per core (the share of the last
+  second it was busy, at whatever clock it ran); on the phone the one at the far right is the fast core that runs the
+  engine. `CPU` is all cores together, other programs included. `DSP` at the left is something else: how much of real time
+  the engine takes. Battery: green with a bolt = charging or full, amber up to 30 %, red up to 15 %; no battery, no icon.
 - `RIG LIST`: drag to scroll, grab the right edge to go far, tap to load.
 
 ## Speed test

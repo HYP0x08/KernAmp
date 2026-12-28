@@ -64,6 +64,9 @@ foreach(_t dsp_bench rack_e2e multi_e2e profile_e2e resampler_test input_stage_t
   target_link_libraries(${_t} PRIVATE kernamp_rack)
 endforeach()
 target_sources(ir_convolver_test PRIVATE ${KA_DIR}/IrConvolver.cpp)
+add_executable(system_status_test ${KA_DIR}/tests/system_status_test.cpp SystemStatus.cpp)
+target_include_directories(system_status_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(system_status_test PRIVATE Threads::Threads)
 
 # ---------------------------------------------------------------------------
 # The app: the plug-in class on iPlug2's core and IGraphics, with this folder's platform layer (SDL3 / OpenGL ES 3
@@ -104,7 +107,7 @@ if(KERNAMP_APP)
     ${KA_DIR}/net/RmServer.cpp ${KA_DIR}/net/RmSocket.cpp ${KA_DIR}/net/RmFolderBackend.cpp)
   target_link_libraries(kernamp_net PUBLIC kernamp_panel Threads::Threads)
 
-  add_executable(kernamp main.cpp AudioIo.cpp MidiIn.cpp SpeedTest.cpp SpeedTestView.cpp AudioSettingsView.cpp
+  add_executable(kernamp main.cpp AudioIo.cpp MidiIn.cpp SpeedTest.cpp SpeedTestView.cpp AudioSettingsView.cpp SystemStatus.cpp
     ${KA_DIR}/KernAmp.cpp ${KA_DIR}/KernAmpConfig.cpp ${KA_DIR}/IrConvolver.cpp ${KA_DIR}/panel/RackPanel.cpp ${KA_DIR}/panel/TouchPanel.cpp
     ${KA_DIR}/panel/TouchRigList.cpp ${KA_DIR}/panel/RigManagerView.cpp
     ${KA_DIR}/panel/DspInfoView.cpp ${KA_DIR}/panel/EffectButtonsView.cpp ${KA_DIR}/net/RmLink.cpp)

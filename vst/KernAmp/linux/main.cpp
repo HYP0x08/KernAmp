@@ -47,13 +47,13 @@ std::string LinuxAudioStatus()
   const kernamp::AudioStatus s = gAudio->Status();
   char b[256];
   if (s.usb)
-    snprintf(b, sizeof b, "Sound card: %s   %.1f kHz   %d x %d frames   peak load %.0f%%   dropouts %llu", s.name.c_str(), s.rate / 1000.0, s.period,
+    snprintf(b, sizeof b, "%.20s   %.1f kHz   %d x %d   peak load %.0f%%   dropouts %llu", s.name.c_str(), s.rate / 1000.0, s.period,
              s.periods, s.load * 100, (unsigned long long)s.xruns);
   else
-    snprintf(b, sizeof b, "No USB sound card: output to the phone (%s), no input   peak load %.0f%%", s.name.empty() ? "nothing" : s.name.c_str(), s.load * 100);
+    snprintf(b, sizeof b, "No USB sound card: phone output (%s), no input   peak load %.0f%%", s.name.empty() ? "nothing" : s.name.c_str(), s.load * 100);
   std::string r = b;
-  if (gMidi && gMidi->Ports() > 0) r += "   MIDI ports: " + std::to_string(gMidi->Ports());
-  if (!s.error.empty()) r += "   |   " + s.error;
+  if (gMidi && gMidi->Ports() > 0) r += "   MIDI: " + std::to_string(gMidi->Ports());
+  if (!s.error.empty()) r = s.error + "   |   " + r;   // first: the line is cut at its end
   return r;
 }
 

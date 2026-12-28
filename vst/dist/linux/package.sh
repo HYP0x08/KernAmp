@@ -21,7 +21,7 @@ bash .github/scripts/check-no-fast-math.sh "$build"     # AGENTS.md hard boundar
 "${log[@]}" "Linux build" cmake --build "$build"
 
 "${log[@]}" "dsp56kTestRunner Linux arm64" "$(find "$build" -type f -name dsp56kTestRunner -perm -u+x | head -n 1)"
-for t in resampler_test input_stage_test rm_net_test rig_files_test rig_library_test ir_convolver_test kipr_compose_test; do
+for t in resampler_test input_stage_test rm_net_test rig_files_test rig_library_test ir_convolver_test kipr_compose_test system_status_test; do
   "${log[@]}" "$t" "$build/$t"
 done
 

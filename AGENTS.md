@@ -668,6 +668,13 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **延迟显示**（2026-12-28，所有者要求）：状态行 `OS <版本> <机型>` 后面的 `Delay`，只有 Linux App 有（插件不知道宿主的缓冲）。= 输出缓冲 + DSP（4.4 / Live 2.9 ms）
   + 重采样（48 kHz 时 2.3 ms），不含声卡转换器；各部分在 MENU > Audio...。声卡的缓冲 = 实际块大小 × 块数；手机输出取 PipeWire 报的 `pw_time.delay`
   （256 帧时 736 帧 = 15.3 ms，内核的 `delay` 推算约 672 帧）。都是算出来的，没有用麦克风或回路实测。
+- **电量和 CPU**（2026-12-28，所有者要求：全屏盖住了系统状态栏；`linux/SystemStatus.*`、`SystemStatusView.h`，底部一行的最右边）：每核一条竖条 + `CPU` 总占用 + 电池。
+  竖条是上一秒的忙碌时间占比，**不按主频折算**；按内核顺序排列，容量变化处留空，所以手机上最右边单独一条是音频线程所在的 X3。它和左边的 `DSP`（引擎占实时的比例）、`peak load`（最慢的块）是三个不同的数。
+  电池扫 `/sys/class/power_supply`（`type=Battery`，跳过 `scope=Device` 的外设），没有就不画。在单独的线程里读（CPU 每 1 s，电池每 5 s）：高通的电量驱动每次读都问协处理器，平时约 0.7 ms，
+  按驱动的写法最坏要等 1 s（没有实际遇到），界面线程还要处理 MIDI CC，不能等它。底部两段文字改用 `LineText`，放不下时以 "..." 结尾，不再互相重叠；声卡那段的文字缩短了。
+  验证：`system_status_test`（假的 proc / sys，CI 的 Linux job 跑）；手机上用 `KERNAMP_STATUS_ROOT=<假目录>` 截图：充电、放电、30%、9%、无电池、运行中变化；全屏实拍；
+  和 0.2.1 各跑 30 s（扬声器，输入静音）：都是 0 次断音，每秒最慢的块一样（31–48%）。没有实际拔过充电器，也没有接声卡看过最长的那行字（宽度是用同一字体算的）。
+  `grim` 截 KernAmp 的全屏窗口时卡住过一次（以后加 `timeout`），另一次成功的那一轮有 1 次断音，不截屏时没有。
 - 开声卡时先对输入、输出都问一遍采样率（`Pcm::Can`）再设置：先设了一边、另一边不支持时，snd-aloop 会锁在那个采样率上直到关闭，退回 44.1 kHz 也失败。
 - **能调到多低**（虚拟声卡，`kernamp --speed-test 12`，每档一次）：输入到输出 = 块大小 × 块数 + DSP（193 帧，Live 模式 129 帧）。64 × 3：最慢 56%，前 3 秒后 0 次断音；
   64 × 2、32 × 3、32 × 2 都断音，被自动加到 4 块；加到 32 × 4（2.9 ms）后 0 次断音，但有 6 / 28 个块（共 12403）超过 100%，最多 119%（固件按 64 帧一块计算，
@@ -694,7 +701,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**；0.2.0 起再加 **Linux arm64（手机用的独立 App）一个 tar.gz**。
 - **Linux 包**（2026-12-28）：`vst/dist/linux/package.sh`，CI 在 `ubuntu-24.04-arm` 的 `debian:trixie` 容器里跑，本机可以用 colima / docker 跑同一个脚本。选 trixie 是因为
   SDL3 从它开始才有（3.2），生成的程序在它和更新的系统上能跑（用到的最新 glibc 符号是 2.38）；libstdc++ 静态链接。包里有 `install.sh`（装到 `~/.local`，先查缺哪些库）。
-  SDL 3.2 没有 `SDL_SavePNG`，程序自己的截图在这个版本里存成 BMP 数据。这个 job 还跑 `rig_files_test`、`rig_library_test`、`kipr_compose_test`、`ir_convolver_test`。
+  SDL 3.2 没有 `SDL_SavePNG`，程序自己的截图在这个版本里存成 BMP 数据。这个 job 还跑 `rig_files_test`、`rig_library_test`、`kipr_compose_test`、`ir_convolver_test`、`system_status_test`。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
   先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建各平台，跑不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
   `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：

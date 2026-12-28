@@ -311,7 +311,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
 
 #if defined OS_LINUX
 // The phone app's layout (panel/TouchPanel.h): the panel is the whole window (PLUG_HEIGHT 630); the effect keys, the
-// two status lines and the views over it are the plug-in's own controls, as on the desktop.
+// two status lines, battery and CPU (linux/SystemStatusView.h) and the views over it are the plug-in's own controls, as on the desktop.
 void KernAmp::LayoutTouch(IGraphics* g)
 {
   using kernamp::TouchPanel;
@@ -354,8 +354,12 @@ void KernAmp::LayoutTouch(IGraphics* g)
   g->AttachControl(fx, kCtrlFxButtons);
   const IText text(16.f, IColor(255, 190, 194, 200), nullptr, EAlign::Near);
   const float top = TouchPanel::kPlayBottom + 7.f, bottom = TouchPanel::kTouchH - 5.f;
-  g->AttachControl(new ITextControl(IRECT(14.f, top, 700.f, bottom), "", text), kCtrlStatus);
-  g->AttachControl(new ITextControl(IRECT(710.f, top, 1386.f, bottom), "", text.WithAlign(EAlign::Far)), kCtrlAudioStatus);
+  // Battery and CPU keep clear of the screen's round corner; the texts share the rest. Measured in this font: 582 units for
+  // the engine line with LIVE and "RM: waiting for Rig Manager", 452 for a card with a long name and a MIDI port.
+  const float sysR = 1374.f, sysL = sysR - kernamp::SystemStatusView::kWidth, mid = 650.f;
+  g->AttachControl(new kernamp::LineText(IRECT(14.f, top, mid - 10.f, bottom), "", text), kCtrlStatus);
+  g->AttachControl(new kernamp::LineText(IRECT(mid + 10.f, top, sysL - 14.f, bottom), "", text.WithAlign(EAlign::Far)), kCtrlAudioStatus);
+  g->AttachControl(new kernamp::SystemStatusView(IRECT(sysL, top, sysR, bottom)));
 
   auto* rigMgr = new kernamp::TouchRigList(b, mRack, [this] { RedrawPanel(); });
   g->AttachControl(rigMgr, kCtrlRigMgr);
