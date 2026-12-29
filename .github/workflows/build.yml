@@ -306,19 +306,21 @@ jobs:
           (cd dist && sha256sum KernAmp-*.zip KernAmp-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
           cat > notes.md <<EOF
-          ## The guitar input now has the right level
+          ## Battery and CPU use on the phone, and a new icon
 
-          A tester compared KernAmp with a real Profiler Player, using the same rig and the same DI track. The DI needed 11–12 dB more in KernAmp to get the same tone and saturation. They were right: KernAmp was missing the analog stage in front of the Profiler's converters, so a DI came in about 12 dB too low in the bass and up to 20 dB too low in the treble.
+          This is a small update. **It sounds exactly like 0.2.1:** nothing in the signal path changed. If you already use the VST3 plug-in from 0.2.1, you do not need to update: it works and sounds the same.
 
-          With this release, a DI recorded over the Profiler's USB or S/PDIF drives the amp as the firmware expects it. **Rigs have more gain and more treble than in 0.2.0.** Thank you to the tester for the careful comparison!
+          **Linux phone app (experimental)**
 
-          - **Your existing projects do not change.** Projects saved with 0.2.0 or older keep the old input. To switch one over, open **DSP Info** and click **Guitar input**.
-          - **New instances and the standalone apps** use the new input.
-          - **Clean Sens:** the level is right for a DI recorded with the rig's Clean Sens at 0 dB. With another value, change the DI by the opposite amount: 3 dB down for a Clean Sens of +3 dB.
+          - The app fills the whole screen, so it hides the phone's own status bar. The bottom line now shows the **battery**: green while charging, amber at 30% and below, red at 15% and below.
+          - Next to it is the **CPU use**: one small bar per core, and the total. The bar that stands alone on the right is usually the fast core that runs the audio.
+          - Long status texts now end in "..." instead of running into each other.
 
-          The new input was checked against the firmware's own reamp input with a recorded guitar. It has not been compared with a real Profiler yet. If you have one, a comparison with the same rig and the same DI is very welcome: [tell us how it went](https://github.com/$GH_REPO/issues).
+          **macOS app and Linux app**
 
-          This is the only change since [0.2.0](https://github.com/$GH_REPO/releases/tag/v0.2.0), which brought the experimental app for Linux phones.
+          - They have an icon of their own, drawn after the knobs on the panel. Until now they showed a placeholder.
+
+          **Coming from 0.2.0 or older?** The guitar input changed in 0.2.1: rigs have more gain and more treble, and existing projects keep their old sound. Please read the [0.2.1 notes](https://github.com/$GH_REPO/releases/tag/v0.2.1) first.
 
           ## Downloads
 
